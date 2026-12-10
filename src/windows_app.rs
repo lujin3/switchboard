@@ -133,7 +133,7 @@ fn write_proxy_enabled(enabled: bool) -> Result<(), String> {
     Ok(())
 }
 
-fn start_proxy_watcher(proxy: EventLoopProxy<AppEvent>) -> Result<(), String> {
+fn open_watcher_handles() -> Result<RegistryWatcherHandles, String> {
     let subkey: Vec<u16> = INTERNET_SETTINGS.encode_utf16().chain(Some(0)).collect();
     let mut key = std::ptr::null_mut();
     let open = unsafe {
@@ -150,46 +150,60 @@ fn start_proxy_watcher(proxy: EventLoopProxy<AppEvent>) -> Result<(), String> {
     }
     let event = unsafe { CreateEventW(std::ptr::null(), 0, 0, std::ptr::null()) };
     if event.is_null() {
-        unsafe {
-            windows_sys::Win32::System::Registry::RegCloseKey(key);
-        }
-        return Err(std::io::Error::last_os_error().to_string());
+        let error = std::io::Error::last_os_error();
+        unsafe { RegCloseKey(key) };
+        return Err(error.to_string());
     }
 
-    let handles = RegistryWatcherHandles { key, event };
-    match thread::Builder::new()
+    Ok(RegistryWatcherHandles { key, event })
+}
+
+fn arm_watcher(handles: &RegistryWatcherHandles) -> Result<(), String> {
+    let result = unsafe {
+        RegNotifyChangeKeyValue(handles.key, 0, REG_NOTIFY_CHANGE_LAST_SET, handles.event, 1)
+    };
+    if result != 0 {
+        return Err(format!("registry notification failed (error {result})"));
+    }
+    Ok(())
+}
+
+fn start_proxy_watcher(proxy: EventLoopProxy<AppEvent>) -> Result<(), String> {
+    let (ready_tx, ready_rx) = std::sync::mpsc::channel();
+    thread::Builder::new()
         .name("proxy-settings-watch".into())
         .spawn(move || {
-            loop {
-                let result = unsafe {
-                    RegNotifyChangeKeyValue(
-                        handles.key,
-                        0,
-                        REG_NOTIFY_CHANGE_LAST_SET,
-                        handles.event,
-                        1,
-                    )
-                };
-                if result != 0 {
-                    let _ = proxy.send_event(AppEvent::WatcherFailed(format!(
-                        "registry notification failed (error {result})"
-                    )));
-                    break;
+            let handles = match open_watcher_handles().and_then(|handles| {
+                arm_watcher(&handles)?;
+                Ok(handles)
+            }) {
+                Ok(handles) => handles,
+                Err(error) => {
+                    let _ = ready_tx.send(Err(error));
+                    return;
                 }
+            };
+            if ready_tx.send(Ok(())).is_err() {
+                return;
+            }
+            loop {
                 if unsafe { WaitForSingleObject(handles.event, u32::MAX) } != WAIT_OBJECT_0 {
                     let _ = proxy.send_event(AppEvent::WatcherFailed(
                         "waiting for proxy changes failed".into(),
                     ));
                     break;
                 }
+                if let Err(error) = arm_watcher(&handles) {
+                    let _ = proxy.send_event(AppEvent::WatcherFailed(error));
+                    break;
+                }
                 if proxy.send_event(AppEvent::ProxySettingsChanged).is_err() {
                     break;
                 }
             }
-        }) {
-        Ok(_) => Ok(()),
-        Err(error) => Err(error.to_string()),
-    }
+        })
+        .map_err(|error| error.to_string())?;
+    ready_rx.recv().map_err(|error| error.to_string())?
 }
 
 fn make_icon(state: ProxyState) -> Result<Icon, String> {
@@ -238,11 +252,11 @@ pub fn run() -> Result<(), String> {
     let controller = ProxyController::new(backend);
     let event_loop = EventLoopBuilder::<AppEvent>::with_user_event().build();
     let proxy = event_loop.create_proxy();
+    let watcher_error = start_proxy_watcher(proxy.clone()).err();
     let (mut initial, mut last_error) = match controller.read_state() {
         Ok(state) => (state, None),
         Err(error) => (ProxyState::Unavailable, Some(error.to_string())),
     };
-    let watcher_error = start_proxy_watcher(proxy.clone()).err();
     let mut watcher_active = watcher_error.is_none();
     if let Some(error) = watcher_error {
         initial = ProxyState::Unavailable;
