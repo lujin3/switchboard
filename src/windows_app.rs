@@ -1,11 +1,12 @@
 use crate::proxy::{ProxyBackend, ProxyConfig, ProxyController, ProxyState};
-use std::{ffi::c_void, sync::Arc, thread};
+use crate::tray_interaction::{Config, MainSwitch, ToggleGate};
+use std::{ffi::c_void, sync::Arc, thread, time::Instant};
 use tao::{
     event::Event,
     event_loop::{ControlFlow, EventLoopBuilder, EventLoopProxy},
 };
 use tray_icon::{
-    Icon, TrayIconBuilder,
+    Icon, MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent,
     menu::{Menu, MenuEvent, MenuItem},
 };
 use windows_sys::Win32::{
@@ -41,7 +42,10 @@ impl Drop for RegistryWatcherHandles {
 }
 
 enum AppEvent {
-    Menu(MenuEvent),
+    Quit,
+    MainSwitchReleased(Instant),
+    MenuSwitchSelected(Instant),
+    ToggleFinished(Result<ProxyState, crate::proxy::ProxyError>),
     ProxySettingsChanged,
     WatcherFailed(String),
 }
@@ -72,7 +76,7 @@ impl ProxyBackend for WindowsProxyBackend {
         };
         if ok == 0 {
             eprintln!(
-                "ProxyEnable was written, but WinInet notification failed: {}",
+                "代理设置已写入，但未能通知 WinInet：{}",
                 std::io::Error::last_os_error()
             );
         }
@@ -107,7 +111,7 @@ fn read_dword(subkey: &[u16], name: &str) -> Result<u32, String> {
         return Ok(0);
     }
     if status != 0 {
-        return Err(format!("registry read failed for {name} (error {status})"));
+        return Err(format!("无法读取注册表项 {name}（错误码：{status}）"));
     }
     Ok(data)
 }
@@ -128,7 +132,7 @@ fn write_proxy_enabled(enabled: bool) -> Result<(), String> {
         )
     };
     if status != 0 {
-        return Err(format!("registry write failed (error {status})"));
+        return Err(format!("无法写入注册表（错误码：{status}）"));
     }
     Ok(())
 }
@@ -146,13 +150,13 @@ fn open_watcher_handles() -> Result<RegistryWatcherHandles, String> {
         )
     };
     if open != 0 {
-        return Err(format!("could not watch proxy settings (error {open})"));
+        return Err(format!("无法监听代理设置（错误码：{open}）"));
     }
     let event = unsafe { CreateEventW(std::ptr::null(), 0, 0, std::ptr::null()) };
     if event.is_null() {
         let error = std::io::Error::last_os_error();
         unsafe { RegCloseKey(key) };
-        return Err(error.to_string());
+        return Err(format!("无法创建监听事件：{error}"));
     }
 
     Ok(RegistryWatcherHandles { key, event })
@@ -163,7 +167,7 @@ fn arm_watcher(handles: &RegistryWatcherHandles) -> Result<(), String> {
         RegNotifyChangeKeyValue(handles.key, 0, REG_NOTIFY_CHANGE_LAST_SET, handles.event, 1)
     };
     if result != 0 {
-        return Err(format!("registry notification failed (error {result})"));
+        return Err(format!("无法注册变更通知（错误码：{result}）"));
     }
     Ok(())
 }
@@ -188,9 +192,8 @@ fn start_proxy_watcher(proxy: EventLoopProxy<AppEvent>) -> Result<(), String> {
             }
             loop {
                 if unsafe { WaitForSingleObject(handles.event, u32::MAX) } != WAIT_OBJECT_0 {
-                    let _ = proxy.send_event(AppEvent::WatcherFailed(
-                        "waiting for proxy changes failed".into(),
-                    ));
+                    let _ =
+                        proxy.send_event(AppEvent::WatcherFailed("等待代理设置变更失败".into()));
                     break;
                 }
                 if let Err(error) = arm_watcher(&handles) {
@@ -202,28 +205,55 @@ fn start_proxy_watcher(proxy: EventLoopProxy<AppEvent>) -> Result<(), String> {
                 }
             }
         })
-        .map_err(|error| error.to_string())?;
-    ready_rx.recv().map_err(|error| error.to_string())?
+        .map_err(|error| format!("无法启动监听线程：{error}"))?;
+    ready_rx
+        .recv()
+        .map_err(|_| "监听线程在初始化完成前已退出".to_owned())?
 }
 
-fn make_icon(state: ProxyState) -> Result<Icon, String> {
-    let (r, g, b) = match state {
-        ProxyState::Enabled => (55, 170, 95),
-        ProxyState::Disabled => (125, 135, 150),
-        ProxyState::Unavailable => (205, 145, 45),
-    };
-    let mut rgba = vec![0u8; 16 * 16 * 4];
-    for y in 0..16 {
-        for x in 0..16 {
-            let dx = x as i32 - 7;
-            let dy = y as i32 - 7;
-            if dx * dx + dy * dy <= 45 {
-                let i = (y * 16 + x) * 4;
-                rgba[i..i + 4].copy_from_slice(&[r, g, b, 255]);
-            }
-        }
+const ICON_SIZES: [u32; 6] = [16, 24, 32, 48, 64, 256];
+
+struct TrayIcons(Vec<(Icon, Icon)>);
+
+impl TrayIcons {
+    fn load() -> Result<Self, String> {
+        ICON_SIZES
+            .into_iter()
+            .map(|size| {
+                // Resource groups 2 and 3 are on.ico and off.ico in switchboard.rc.
+                let load = |id| {
+                    Icon::from_resource(id, Some((size, size)))
+                        .map_err(|error| format!("无法加载 {size} 像素托盘图标：{error}"))
+                };
+                Ok((load(2)?, load(3)?))
+            })
+            .collect::<Result<_, _>>()
+            .map(Self)
     }
-    Icon::from_rgba(rgba, 16, 16).map_err(|error| error.to_string())
+
+    fn get(&self, (index, enabled): (usize, bool)) -> Icon {
+        let (on, off) = &self.0[index];
+        if enabled { on.clone() } else { off.clone() }
+    }
+}
+
+fn tray_icon_key(state: ProxyState) -> (usize, bool) {
+    use windows_sys::Win32::UI::{
+        HiDpi::{GetDpiForSystem, GetDpiForWindow, GetSystemMetricsForDpi},
+        WindowsAndMessaging::{FindWindowW, SM_CXSMICON},
+    };
+    // Use the taskbar's DPI, not the DPI of an invisible application window.
+    let size = unsafe {
+        let taskbar = FindWindowW(windows_sys::core::w!("Shell_TrayWnd"), std::ptr::null());
+        let dpi = GetDpiForWindow(taskbar);
+        GetSystemMetricsForDpi(SM_CXSMICON, if dpi == 0 { GetDpiForSystem() } else { dpi })
+    }
+    .max(16) as u32;
+    let index = ICON_SIZES
+        .iter()
+        .position(|&n| n >= size)
+        .unwrap_or(ICON_SIZES.len() - 1);
+    (index, state == ProxyState::Enabled)
 }
 
 fn replace_menu(
@@ -235,21 +265,22 @@ fn replace_menu(
     let state_item = MenuItem::new(state.menu_label(), false, None);
     let toggle = MenuItem::with_id(TOGGLE_ITEM_ID, state.toggle_label(), true, None);
     menu.append_items(&[&state_item, &toggle])
-        .map_err(|error| error.to_string())?;
+        .map_err(|error| format!("无法创建托盘菜单：{error}"))?;
     if let Some(message) = error {
         let error_item = MenuItem::with_id(ERROR_ITEM_ID, message, false, None);
         menu.append(&error_item)
-            .map_err(|error| error.to_string())?;
+            .map_err(|error| format!("无法创建托盘菜单：{error}"))?;
     }
-    let quit = MenuItem::with_id(QUIT_ITEM_ID, "Quit", true, None);
-    menu.append(&quit).map_err(|error| error.to_string())?;
+    let quit = MenuItem::with_id(QUIT_ITEM_ID, "退出", true, None);
+    menu.append(&quit)
+        .map_err(|error| format!("无法创建托盘菜单：{error}"))?;
     tray.set_menu(Some(Box::new(menu)));
     Ok(())
 }
 
 pub fn run() -> Result<(), String> {
-    let backend = Arc::new(WindowsProxyBackend);
-    let controller = ProxyController::new(backend);
+    let config = Config::load()?;
+    let controller = Arc::new(ProxyController::new(Arc::new(WindowsProxyBackend)));
     let event_loop = EventLoopBuilder::<AppEvent>::with_user_event().build();
     let proxy = event_loop.create_proxy();
     let watcher_error = start_proxy_watcher(proxy.clone()).err();
@@ -264,46 +295,82 @@ pub fn run() -> Result<(), String> {
     }
     let menu = Menu::new();
     let toggle = MenuItem::with_id(TOGGLE_ITEM_ID, initial.toggle_label(), true, None);
-    let quit = MenuItem::with_id(QUIT_ITEM_ID, "Quit", true, None);
+    let quit = MenuItem::with_id(QUIT_ITEM_ID, "退出", true, None);
     let state_item = MenuItem::new(initial.menu_label(), false, None);
     menu.append_items(&[&state_item, &toggle])
-        .map_err(|error| error.to_string())?;
+        .map_err(|error| format!("无法创建托盘菜单：{error}"))?;
     if let Some(message) = last_error.as_deref() {
         let error_item = MenuItem::with_id(ERROR_ITEM_ID, message, false, None);
         menu.append(&error_item)
-            .map_err(|error| error.to_string())?;
+            .map_err(|error| format!("无法创建托盘菜单：{error}"))?;
     }
-    menu.append(&quit).map_err(|error| error.to_string())?;
+    menu.append(&quit)
+        .map_err(|error| format!("无法创建托盘菜单：{error}"))?;
+    let icons = TrayIcons::load()?;
+    let mut current_icon = tray_icon_key(initial);
     let tray = TrayIconBuilder::new()
-        .with_icon(make_icon(initial)?)
-        .with_tooltip("SwitchBoard")
+        .with_icon(icons.get(current_icon))
+        .with_menu_on_left_click(false)
+        .with_tooltip(initial.menu_label())
         .with_menu(Box::new(menu))
         .build()
-        .map_err(|error| error.to_string())?;
+        .map_err(|error| format!("无法创建托盘图标：{error}"))?;
 
-    let proxy_for_menu = proxy.clone();
-    MenuEvent::set_event_handler(Some(move |event| {
-        let _ = proxy_for_menu.send_event(AppEvent::Menu(event));
+    let proxy_for_click = proxy.clone();
+    let tray_id = tray.id().clone();
+    TrayIconEvent::set_event_handler(Some(move |event| {
+        if let TrayIconEvent::Click {
+            id,
+            button: MouseButton::Left,
+            button_state: MouseButtonState::Up,
+            ..
+        } = event
+            && id == tray_id
+        {
+            match config.tray.left_click {
+                MainSwitch::Proxy => {
+                    let _ =
+                        proxy_for_click.send_event(AppEvent::MainSwitchReleased(Instant::now()));
+                }
+            }
+        }
     }));
+    let proxy_for_menu = proxy.clone();
+    MenuEvent::set_event_handler(Some(move |event: MenuEvent| {
+        let action = match event.id.as_ref() {
+            QUIT_ITEM_ID => AppEvent::Quit,
+            TOGGLE_ITEM_ID => AppEvent::MenuSwitchSelected(Instant::now()),
+            _ => return,
+        };
+        let _ = proxy_for_menu.send_event(action);
+    }));
+    let mut gate = ToggleGate::default();
     let mut state = initial;
     let _keep_tray_alive = tray;
 
     event_loop.run(move |event, _, control_flow| {
         *control_flow = ControlFlow::Wait;
+        let refresh_icon = matches!(event, Event::MainEventsCleared);
         if let Event::UserEvent(app_event) = event {
             match app_event {
-                AppEvent::Menu(menu_event) if menu_event.id.as_ref() == QUIT_ITEM_ID => {
+                AppEvent::Quit => {
                     *control_flow = ControlFlow::Exit;
                     return;
                 }
-                AppEvent::Menu(menu_event) if menu_event.id.as_ref() == TOGGLE_ITEM_ID => {
+                AppEvent::MainSwitchReleased(clicked) | AppEvent::MenuSwitchSelected(clicked) => {
+                    if !gate.begin(clicked) {
+                        return;
+                    }
+                    let retry_only = matches!(app_event, AppEvent::MenuSwitchSelected(_))
+                        && state == ProxyState::Unavailable;
                     if !watcher_active {
                         match start_proxy_watcher(proxy.clone()) {
                             Ok(()) => watcher_active = true,
                             Err(error) => last_error = Some(error),
                         }
                     }
-                    if state == ProxyState::Unavailable {
+                    if retry_only {
+                        gate.finish(Instant::now());
                         match controller.read_state() {
                             Ok(observed) if watcher_active => {
                                 state = observed;
@@ -316,17 +383,31 @@ pub fn run() -> Result<(), String> {
                             }
                         }
                     } else {
-                        match controller.toggle() {
-                            Ok(observed) => {
-                                state = observed;
-                                last_error = None;
-                            }
+                        let controller = Arc::clone(&controller);
+                        let events = proxy.clone();
+                        match thread::Builder::new()
+                            .name("proxy-toggle".into())
+                            .spawn(move || {
+                                let result = controller.toggle();
+                                let _ = events.send_event(AppEvent::ToggleFinished(result));
+                            }) {
+                            Ok(_) => return,
                             Err(error) => {
-                                last_error = Some(error.to_string());
-                                state = controller.read_state().unwrap_or(ProxyState::Unavailable);
+                                gate.finish(Instant::now());
+                                last_error = Some(format!("无法启动切换线程：{error}"));
                             }
                         }
                     }
+                }
+                AppEvent::ToggleFinished(result) => {
+                    gate.finish(Instant::now());
+                    // Read again on the UI thread: external changes may have occurred
+                    // between the worker's verification and this event's delivery.
+                    last_error = result.err().map(|error| error.to_string());
+                    state = controller.read_state().unwrap_or_else(|error| {
+                        last_error = Some(error.to_string());
+                        ProxyState::Unavailable
+                    });
                 }
                 AppEvent::ProxySettingsChanged => match controller.read_state() {
                     Ok(observed) => {
@@ -347,16 +428,17 @@ pub fn run() -> Result<(), String> {
                     state = ProxyState::Unavailable;
                     last_error = Some(error);
                 }
-                _ => return,
             }
-            let _ = make_icon(state).and_then(|icon| {
-                _keep_tray_alive
-                    .set_icon(Some(icon))
-                    .map_err(|e| e.to_string())
-            });
+            let _ = _keep_tray_alive.set_tooltip(Some(state.menu_label()));
             if let Err(error) = replace_menu(&_keep_tray_alive, state, last_error.as_deref()) {
                 state = ProxyState::Unavailable;
-                last_error = Some(format!("could not refresh tray menu: {error}"));
+                last_error = Some(format!("无法刷新托盘菜单：{error}"));
+            }
+        }
+        if refresh_icon {
+            let key = tray_icon_key(state);
+            if key != current_icon && _keep_tray_alive.set_icon(Some(icons.get(key))).is_ok() {
+                current_icon = key;
             }
         }
     });

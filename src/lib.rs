@@ -11,5 +11,8 @@ pub fn startup() -> Result<(), String> {
     Ok(())
 }
 
+#[cfg(any(windows, test))]
+mod tray_interaction;
+
 #[cfg(windows)]
 mod windows_app;
