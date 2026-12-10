@@ -10,17 +10,17 @@ pub enum ProxyState {
 impl ProxyState {
     pub fn menu_label(self) -> &'static str {
         match self {
-            Self::Enabled => "Manual proxy: On",
-            Self::Disabled => "Manual proxy: Off",
-            Self::Unavailable => "Manual proxy: Unavailable",
+            Self::Enabled => "手动代理：已开启",
+            Self::Disabled => "手动代理：已关闭",
+            Self::Unavailable => "手动代理：不可用",
         }
     }
 
     pub fn toggle_label(self) -> &'static str {
         match self {
-            Self::Enabled => "Turn proxy off",
-            Self::Disabled => "Turn proxy on",
-            Self::Unavailable => "Retry status",
+            Self::Enabled => "关闭代理",
+            Self::Disabled => "开启代理",
+            Self::Unavailable => "重新读取状态",
         }
     }
 }
@@ -49,12 +49,14 @@ pub enum ProxyError {
 impl std::fmt::Display for ProxyError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::Read(message) => write!(f, "Could not read proxy settings: {message}"),
-            Self::Write(message) => write!(f, "Could not change proxy settings: {message}"),
-            Self::VerifyRead(message) => write!(f, "Could not verify proxy settings: {message}"),
+            Self::Read(message) => write!(f, "无法读取代理设置：{message}"),
+            Self::Write(message) => write!(f, "无法更改代理设置：{message}"),
+            Self::VerifyRead(message) => write!(f, "无法验证代理设置：{message}"),
             Self::VerificationMismatch { requested, actual } => write!(
                 f,
-                "Proxy setting was not applied (requested {requested}, observed {actual})"
+                "代理设置未生效（期望状态：{}，实际状态：{}）",
+                state_from_enabled(*requested).menu_label(),
+                state_from_enabled(*actual).menu_label()
             ),
         }
     }
@@ -85,7 +87,7 @@ impl<B: ProxyBackend> ProxyController<B> {
         let _guard = self
             .operation_lock
             .lock()
-            .map_err(|_| ProxyError::Read("proxy operation lock is poisoned".into()))?;
+            .map_err(|_| ProxyError::Read("上一次代理操作异常中止".into()))?;
         let current = self.backend.read().map_err(ProxyError::Read)?;
         let requested = !current.enabled;
         self.backend
@@ -139,13 +141,12 @@ mod tests {
 
     #[test]
     fn tray_labels_cover_enabled_disabled_and_unavailable_states() {
-        assert_eq!(ProxyState::Enabled.menu_label(), "Manual proxy: On");
-        assert_eq!(ProxyState::Disabled.menu_label(), "Manual proxy: Off");
-        assert_eq!(
-            ProxyState::Unavailable.menu_label(),
-            "Manual proxy: Unavailable"
-        );
-        assert_eq!(ProxyState::Unavailable.toggle_label(), "Retry status");
+        assert_eq!(ProxyState::Enabled.menu_label(), "手动代理：已开启");
+        assert_eq!(ProxyState::Disabled.menu_label(), "手动代理：已关闭");
+        assert_eq!(ProxyState::Unavailable.menu_label(), "手动代理：不可用");
+        assert_eq!(ProxyState::Enabled.toggle_label(), "关闭代理");
+        assert_eq!(ProxyState::Disabled.toggle_label(), "开启代理");
+        assert_eq!(ProxyState::Unavailable.toggle_label(), "重新读取状态");
     }
 
     struct UnavailableBackend;

@@ -1,0 +1,4 @@
+// Explorer uses the lowest icon group ID as the executable's default icon.
+1 ICON "assets/app.ico"
+2 ICON "assets/on.ico"
+3 ICON "assets/off.ico"
