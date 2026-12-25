@@ -1,6 +1,6 @@
 [package]
 name = "switchboard"
-version = "0.1.0"
+version = "0.0.2"
 edition = "2024"
 
 [lib]
@@ -12,7 +12,7 @@ path = "src/main.rs"
 
 [dependencies]
 serde = { version = "1", features = ["derive"] }
-toml = { version = "1", default-features = false, features = ["parse", "serde", "std"] }
+toml = { version = "1", default-features = false, features = ["parse", "serde", "std", "display"] }
 
 [target.'cfg(windows)'.dependencies]
 tray-icon = "0.21"
@@ -25,6 +25,10 @@ windows-sys = { version = "0.61", features = [
   "Win32_System_Threading",
   "Win32_UI_WindowsAndMessaging",
   "Win32_UI_HiDpi",
+  "Win32_Graphics_Gdi",
+  "Win32_System_LibraryLoader",
+  "Win32_UI_Shell",
+  "Win32_UI_Input_KeyboardAndMouse",
 ] }
 
 [profile.release]
