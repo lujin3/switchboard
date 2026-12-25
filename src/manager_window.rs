@@ -72,6 +72,7 @@ const FORM_W: i32 = CLIENT_W - FORM_X - MARGIN;
 const NAME_EDIT_Y: i32 = 114;
 const SERVER_EDIT_Y: i32 = 186;
 const EDIT_H: i32 = 34;
+const SINGLE_EDIT_H: i32 = 20; // text-height control centered in the frame
 const OVERRIDE_Y: i32 = 258;
 const OVERRIDE_H: i32 = 84;
 const FOOTER_Y: i32 = 416;
@@ -445,7 +446,9 @@ fn round_clip(state: &ManagerState, hwnd: HWND, w: i32, h: i32) {
 /// Padding + rounded clip for a borderless edit inset in its frame.
 /// `frame_w`/`frame_h` are the logical frame size; the edit is 1px inset.
 fn style_edit(state: &ManagerState, hwnd: HWND, frame_w: i32, frame_h: i32, multiline: bool) {
-    round_clip(state, hwnd, frame_w - 2, frame_h - 2);
+    if multiline {
+        round_clip(state, hwnd, frame_w - 2, frame_h - 2);
+    }
     let pad = state.scale(if multiline { 8 } else { 10 });
     unsafe {
         SendMessageW(
@@ -454,20 +457,18 @@ fn style_edit(state: &ManagerState, hwnd: HWND, frame_w: i32, frame_h: i32, mult
             (EC_LEFTMARGIN | EC_RIGHTMARGIN) as WPARAM,
             (pad | (pad << 16)) as LPARAM,
         );
-        // Formatting rect: vertical centering for single-line, top padding
-        // for the multiline box. Left/right stay full width; margins pad.
-        let (top, bottom) = if multiline {
-            (state.scale(6), state.scale(frame_h - 2 - 6))
-        } else {
-            (state.scale(7), state.scale(frame_h - 2 - 7))
-        };
-        let rect = RECT {
-            left: 0,
-            top,
-            right: state.scale(frame_w - 2),
-            bottom,
-        };
-        SendMessageW(hwnd, EM_SETRECT, 0, &rect as *const RECT as LPARAM);
+        // Top padding for the multiline box. Single-line EDITs ignore the
+        // formatting rect's top, so they are centered by control geometry
+        // instead (SINGLE_EDIT_H tall, centered in the frame).
+        if multiline {
+            let rect = RECT {
+                left: 0,
+                top: state.scale(6),
+                right: state.scale(frame_w - 2),
+                bottom: state.scale(frame_h - 2 - 6),
+            };
+            SendMessageW(hwnd, EM_SETRECT, 0, &rect as *const RECT as LPARAM);
+        }
     }
 }
 
@@ -579,9 +580,9 @@ fn build_controls(state: &mut ManagerState, instance: *mut c_void) {
         "",
         edit_style,
         FORM_X + 1,
-        NAME_EDIT_Y + 1,
+        NAME_EDIT_Y + (EDIT_H - SINGLE_EDIT_H) / 2,
         FORM_W - 2,
-        EDIT_H - 2,
+        SINGLE_EDIT_H,
         ID_NAME,
     );
     style_edit(state, state.name_edit, FORM_W, EDIT_H, false);
@@ -605,9 +606,9 @@ fn build_controls(state: &mut ManagerState, instance: *mut c_void) {
         "",
         edit_style,
         FORM_X + 1,
-        SERVER_EDIT_Y + 1,
+        SERVER_EDIT_Y + (EDIT_H - SINGLE_EDIT_H) / 2,
         FORM_W - 2,
-        EDIT_H - 2,
+        SINGLE_EDIT_H,
         ID_SERVER,
     );
     style_edit(state, state.server_edit, FORM_W, EDIT_H, false);
