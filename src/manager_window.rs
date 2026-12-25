@@ -17,32 +17,36 @@ use std::{
 use windows_sys::Win32::{
     Foundation::{COLORREF, HWND, LPARAM, LRESULT, RECT, WPARAM},
     Graphics::Gdi::{
-        CreateFontW, CreatePen, CreateSolidBrush, DT_END_ELLIPSIS, DT_NOPREFIX, DT_SINGLELINE,
-        DT_VCENTER, DeleteObject, DrawFocusRect, DrawTextW, FillRect, HBRUSH, HDC, HFONT,
-        InvalidateRect, PS_SOLID, RoundRect, SelectObject, SetBkMode, SetTextColor, TRANSPARENT,
+        CreateFontW, CreatePen, CreateRoundRectRgn, CreateSolidBrush, DT_END_ELLIPSIS, DT_NOPREFIX,
+        DT_SINGLELINE, DT_VCENTER, DeleteObject, DrawFocusRect, DrawTextW, FillRect, HBRUSH, HDC,
+        HFONT, InvalidateRect, PS_SOLID, RoundRect, SelectObject, SetBkMode, SetTextColor,
+        SetWindowRgn, TRANSPARENT,
     },
     System::LibraryLoader::GetModuleHandleW,
     UI::{
         Controls::{
-            DRAWITEMSTRUCT, EM_SETCUEBANNER, MEASUREITEMSTRUCT, ODS_DISABLED, ODS_FOCUS,
-            ODS_SELECTED,
+            DRAWITEMSTRUCT, EM_SETCUEBANNER, EM_SETMARGINS, EM_SETRECT, MEASUREITEMSTRUCT,
+            ODS_DISABLED, ODS_FOCUS, ODS_SELECTED,
         },
         HiDpi::{AdjustWindowRectExForDpi, GetDpiForSystem},
-        Input::KeyboardAndMouse::{EnableWindow, IsWindowEnabled, SetFocus, VK_ESCAPE, VK_RETURN},
+        Input::KeyboardAndMouse::{
+            EnableWindow, GetFocus, IsWindowEnabled, SetFocus, VK_ESCAPE, VK_RETURN,
+        },
         Shell::{DefSubclassProc, SetWindowSubclass},
         WindowsAndMessaging::{
             BN_CLICKED, BS_OWNERDRAW, CreateWindowExW, DefWindowProcW, DestroyWindow,
-            DispatchMessageW, EN_CHANGE, GWLP_USERDATA, GetClientRect, GetMessageW,
-            GetSystemMetrics, GetWindowLongPtrW, GetWindowTextLengthW, GetWindowTextW, HMENU,
-            IDC_ARROW, IDYES, IsWindow, LB_ADDSTRING, LB_GETCURSEL, LB_RESETCONTENT, LB_SETCURSEL,
-            LB_SETITEMHEIGHT, LBN_SELCHANGE, LBS_HASSTRINGS, LBS_NOINTEGRALHEIGHT, LBS_NOTIFY,
-            LBS_OWNERDRAWFIXED, LoadCursorW, LoadIconW, MB_ICONWARNING, MB_YESNO, MSG, MessageBoxW,
-            PostQuitMessage, RegisterClassW, SM_CXSCREEN, SM_CYSCREEN, SW_RESTORE, SW_SHOW,
-            SendMessageW, SetForegroundWindow, SetWindowLongPtrW, SetWindowTextW, ShowWindow,
-            TranslateMessage, UnregisterClassW, WM_CLOSE, WM_COMMAND, WM_CTLCOLOREDIT,
-            WM_CTLCOLORLISTBOX, WM_CTLCOLORSTATIC, WM_DESTROY, WM_DRAWITEM, WM_ERASEBKGND,
-            WM_KEYDOWN, WM_MEASUREITEM, WM_SETFONT, WNDCLASSW, WS_BORDER, WS_CAPTION, WS_CHILD,
-            WS_MINIMIZEBOX, WS_OVERLAPPED, WS_SYSMENU, WS_TABSTOP, WS_VISIBLE, WS_VSCROLL,
+            DispatchMessageW, EC_LEFTMARGIN, EC_RIGHTMARGIN, EN_CHANGE, EN_KILLFOCUS, EN_SETFOCUS,
+            GWLP_USERDATA, GetClientRect, GetMessageW, GetSystemMetrics, GetWindowLongPtrW,
+            GetWindowTextLengthW, GetWindowTextW, HMENU, IDC_ARROW, IDYES, IsWindow, LB_ADDSTRING,
+            LB_GETCURSEL, LB_RESETCONTENT, LB_SETCURSEL, LB_SETITEMHEIGHT, LBN_SELCHANGE,
+            LBS_HASSTRINGS, LBS_NOINTEGRALHEIGHT, LBS_NOTIFY, LBS_OWNERDRAWFIXED, LoadCursorW,
+            LoadIconW, MB_ICONWARNING, MB_YESNO, MSG, MessageBoxW, PostQuitMessage, RegisterClassW,
+            SM_CXSCREEN, SM_CYSCREEN, SW_RESTORE, SW_SHOW, SendMessageW, SetForegroundWindow,
+            SetWindowLongPtrW, SetWindowTextW, ShowWindow, TranslateMessage, UnregisterClassW,
+            WM_CLOSE, WM_COMMAND, WM_CTLCOLOREDIT, WM_CTLCOLORLISTBOX, WM_CTLCOLORSTATIC,
+            WM_DESTROY, WM_DRAWITEM, WM_ERASEBKGND, WM_KEYDOWN, WM_MEASUREITEM, WM_SETFONT,
+            WNDCLASSW, WS_CAPTION, WS_CHILD, WS_MINIMIZEBOX, WS_OVERLAPPED, WS_SYSMENU, WS_TABSTOP,
+            WS_VISIBLE, WS_VSCROLL,
         },
     },
 };
@@ -56,24 +60,32 @@ const ID_DELETE: usize = 1006;
 const ID_CLOSE: usize = 1007;
 const ID_SAVE: usize = 1008;
 
-const CLIENT_W: i32 = 840;
-const LIST_X: i32 = 16;
-const LIST_W: i32 = 228;
-const PANE_W: i32 = 260; // white list pane incl. padding, separator at its edge
-const FORM_X: i32 = 284;
-const FORM_W: i32 = CLIENT_W - FORM_X - 20;
-const OVERRIDE_Y: i32 = 220;
+// Design tokens: 20px window margins, 4px spacing grid, 6px corner radius.
+const CLIENT_W: i32 = 720;
+const MARGIN: i32 = 20;
+const LIST_X: i32 = MARGIN;
+const LIST_W: i32 = 196;
+const LIST_Y: i32 = 44;
+const PANE_W: i32 = 232; // white list pane incl. padding, separator at its edge
+const FORM_X: i32 = 256;
+const FORM_W: i32 = CLIENT_W - FORM_X - MARGIN;
+const NAME_EDIT_Y: i32 = 114;
+const SERVER_EDIT_Y: i32 = 186;
+const EDIT_H: i32 = 34;
+const OVERRIDE_Y: i32 = 258;
 const OVERRIDE_H: i32 = 84;
-const FOOTER_Y: i32 = 384;
-const CLIENT_H: i32 = FOOTER_Y + 48;
+const FOOTER_Y: i32 = 416;
+const CLIENT_H: i32 = FOOTER_Y + 50;
 const LIST_ITEM_H: i32 = 44;
+const RADIUS: i32 = 6;
 
 const fn rgb(r: u32, g: u32, b: u32) -> COLORREF {
     r | (g << 8) | (b << 16)
 }
 const COL_BG: COLORREF = rgb(0xf7, 0xf8, 0xfa);
 const COL_WHITE: COLORREF = rgb(0xff, 0xff, 0xff);
-const COL_BORDER: COLORREF = rgb(0xd9, 0xde, 0xe7);
+const COL_BORDER: COLORREF = rgb(0xd1, 0xd5, 0xdb);
+const COL_FOCUS_GLOW: COLORREF = rgb(0xdb, 0xea, 0xfe);
 const COL_TEXT: COLORREF = rgb(0x1b, 0x1f, 0x27);
 const COL_MUTED: COLORREF = rgb(0x68, 0x70, 0x7d);
 const COL_DISABLED: COLORREF = rgb(0xa6, 0xad, 0xb8);
@@ -186,6 +198,7 @@ struct ManagerState {
     title_font: HFONT,
     bg_brush: HBRUSH,
     white_brush: HBRUSH,
+    disabled_brush: HBRUSH,
     footer_y: i32,
     hwnd: HWND,
     list: HWND,
@@ -281,10 +294,10 @@ fn create_window(
             .lock()
             .map(|config| config.proxy.profiles.clone())
             .unwrap_or_default();
-        let font = make_font(dpi, 12, 400);
-        let small_font = make_font(dpi, 11, 400);
+        let font = make_font(dpi, 13, 400);
+        let small_font = make_font(dpi, 12, 400);
         let label_font = make_font(dpi, 12, 600);
-        let title_font = make_font(dpi, 15, 600);
+        let title_font = make_font(dpi, 16, 600);
         let mut state = Box::new(ManagerState {
             config,
             active_profile,
@@ -302,6 +315,7 @@ fn create_window(
             title_font,
             bg_brush: CreateSolidBrush(COL_BG),
             white_brush: CreateSolidBrush(COL_WHITE),
+            disabled_brush: CreateSolidBrush(COL_DISABLED_BG),
             footer_y: FOOTER_Y,
             hwnd,
             list: std::ptr::null_mut(),
@@ -412,8 +426,79 @@ fn set_font(hwnd: HWND, font: HFONT) {
     }
 }
 
+/// Clip a control to rounded corners matching the parent-drawn frame.
+fn round_clip(state: &ManagerState, hwnd: HWND, w: i32, h: i32) {
+    unsafe {
+        let rgn = CreateRoundRectRgn(
+            0,
+            0,
+            state.scale(w) + 1,
+            state.scale(h) + 1,
+            state.scale(RADIUS * 2),
+            state.scale(RADIUS * 2),
+        );
+        // The system owns the region after a successful call.
+        SetWindowRgn(hwnd, rgn, 1);
+    }
+}
+
+/// Padding + rounded clip for a borderless edit inset in its frame.
+/// `frame_w`/`frame_h` are the logical frame size; the edit is 1px inset.
+fn style_edit(state: &ManagerState, hwnd: HWND, frame_w: i32, frame_h: i32, multiline: bool) {
+    round_clip(state, hwnd, frame_w - 2, frame_h - 2);
+    let pad = state.scale(if multiline { 8 } else { 10 });
+    unsafe {
+        SendMessageW(
+            hwnd,
+            EM_SETMARGINS,
+            (EC_LEFTMARGIN | EC_RIGHTMARGIN) as WPARAM,
+            (pad | (pad << 16)) as LPARAM,
+        );
+        // Formatting rect: vertical centering for single-line, top padding
+        // for the multiline box. Left/right stay full width; margins pad.
+        let (top, bottom) = if multiline {
+            (state.scale(6), state.scale(frame_h - 2 - 6))
+        } else {
+            (state.scale(7), state.scale(frame_h - 2 - 7))
+        };
+        let rect = RECT {
+            left: 0,
+            top,
+            right: state.scale(frame_w - 2),
+            bottom,
+        };
+        SendMessageW(hwnd, EM_SETRECT, 0, &rect as *const RECT as LPARAM);
+    }
+}
+
+/// Frame rect (logical) for each edit, for painting and focus invalidation.
+fn edit_frame(id: usize) -> Option<(i32, i32)> {
+    match id {
+        ID_NAME => Some((NAME_EDIT_Y, EDIT_H)),
+        ID_SERVER => Some((SERVER_EDIT_Y, EDIT_H)),
+        ID_INPUT => Some((OVERRIDE_Y, OVERRIDE_H)),
+        _ => None,
+    }
+}
+
+fn invalidate_edit_frame(state: &ManagerState, id: usize) {
+    if let Some((y, h)) = edit_frame(id) {
+        let rect = RECT {
+            left: state.scale(FORM_X - 3),
+            top: state.scale(y - 3),
+            right: state.scale(FORM_X + FORM_W + 3),
+            bottom: state.scale(y + h + 3),
+        };
+        unsafe {
+            InvalidateRect(state.hwnd, &rect, 1);
+        }
+    }
+}
+
 fn build_controls(state: &mut ManagerState, instance: *mut c_void) {
-    let edit_style = WS_BORDER | WS_TABSTOP | 0x0080; // ES_AUTOHSCROLL
+    // Borderless edits inset inside parent-drawn rounded frames (see
+    // paint_background / style_edit). ES_AUTOHSCROLL for the single-line ones.
+    let edit_style = WS_TABSTOP | 0x0080;
     let owner_draw = WS_TABSTOP | BS_OWNERDRAW as u32;
     state.list_label = create_control(
         state,
@@ -422,7 +507,7 @@ fn build_controls(state: &mut ManagerState, instance: *mut c_void) {
         "代理配置",
         0,
         LIST_X,
-        16,
+        20,
         LIST_W,
         18,
         0,
@@ -433,17 +518,16 @@ fn build_controls(state: &mut ManagerState, instance: *mut c_void) {
         instance,
         "LISTBOX",
         "",
-        WS_BORDER
-            | WS_TABSTOP
+        WS_TABSTOP
             | WS_VSCROLL
             | LBS_NOTIFY as u32
             | LBS_OWNERDRAWFIXED as u32
             | LBS_HASSTRINGS as u32
             | LBS_NOINTEGRALHEIGHT as u32,
-        LIST_X,
-        40,
-        LIST_W,
-        FOOTER_Y - 52,
+        LIST_X + 1,
+        LIST_Y + 1,
+        LIST_W - 2,
+        FOOTER_Y - 12 - LIST_Y - 16 - 2,
         ID_LIST,
     );
     unsafe {
@@ -454,6 +538,12 @@ fn build_controls(state: &mut ManagerState, instance: *mut c_void) {
             state.scale(LIST_ITEM_H) as LPARAM,
         );
     }
+    round_clip(
+        state,
+        state.list,
+        LIST_W - 2,
+        FOOTER_Y - 12 - LIST_Y - 16 - 2,
+    );
     state.title = create_control(
         state,
         instance,
@@ -461,9 +551,9 @@ fn build_controls(state: &mut ManagerState, instance: *mut c_void) {
         "编辑配置",
         0,
         FORM_X,
-        14,
+        16,
         200,
-        22,
+        24,
         0,
     );
     set_font(state.title, state.title_font);
@@ -474,17 +564,27 @@ fn build_controls(state: &mut ManagerState, instance: *mut c_void) {
         "保存后写入 config.toml 并刷新托盘菜单。编辑当前正在用的配置且代理开着时，保存后立即按新地址生效。",
         0,
         FORM_X,
-        42,
+        46,
         FORM_W,
-        30,
+        32,
         0,
     );
     set_font(state.desc, state.small_font);
-    let name_label = create_control(state, instance, "STATIC", "名称", 0, FORM_X, 84, 200, 18, 0);
+    let name_label = create_control(state, instance, "STATIC", "名称", 0, FORM_X, 90, 200, 18, 0);
     set_font(name_label, state.label_font);
     state.name_edit = create_control(
-        state, instance, "EDIT", "", edit_style, FORM_X, 104, FORM_W, 28, ID_NAME,
+        state,
+        instance,
+        "EDIT",
+        "",
+        edit_style,
+        FORM_X + 1,
+        NAME_EDIT_Y + 1,
+        FORM_W - 2,
+        EDIT_H - 2,
+        ID_NAME,
     );
+    style_edit(state, state.name_edit, FORM_W, EDIT_H, false);
     let server_label = create_control(
         state,
         instance,
@@ -492,15 +592,25 @@ fn build_controls(state: &mut ManagerState, instance: *mut c_void) {
         "代理地址",
         0,
         FORM_X,
-        142,
+        162,
         200,
         18,
         0,
     );
     set_font(server_label, state.label_font);
     state.server_edit = create_control(
-        state, instance, "EDIT", "", edit_style, FORM_X, 162, FORM_W, 28, ID_SERVER,
+        state,
+        instance,
+        "EDIT",
+        "",
+        edit_style,
+        FORM_X + 1,
+        SERVER_EDIT_Y + 1,
+        FORM_W - 2,
+        EDIT_H - 2,
+        ID_SERVER,
     );
+    style_edit(state, state.server_edit, FORM_W, EDIT_H, false);
     let override_label = create_control(
         state,
         instance,
@@ -508,7 +618,7 @@ fn build_controls(state: &mut ManagerState, instance: *mut c_void) {
         "不使用代理的地址（可选）",
         0,
         FORM_X,
-        200,
+        234,
         300,
         18,
         0,
@@ -520,13 +630,14 @@ fn build_controls(state: &mut ManagerState, instance: *mut c_void) {
         instance,
         "EDIT",
         "",
-        WS_BORDER | WS_TABSTOP | WS_VSCROLL | 0x0004 | 0x0040 | 0x1000,
-        FORM_X,
-        OVERRIDE_Y,
-        FORM_W,
-        OVERRIDE_H,
+        WS_TABSTOP | WS_VSCROLL | 0x0004 | 0x0040 | 0x1000,
+        FORM_X + 1,
+        OVERRIDE_Y + 1,
+        FORM_W - 2,
+        OVERRIDE_H - 2,
         ID_INPUT,
     );
+    style_edit(state, state.override_edit, FORM_W, OVERRIDE_H, true);
     let cue = wide("例如 <local>; localhost; *.local");
     unsafe {
         SendMessageW(
@@ -545,7 +656,7 @@ fn build_controls(state: &mut ManagerState, instance: *mut c_void) {
         FORM_X,
         OVERRIDE_Y + OVERRIDE_H + 8,
         FORM_W,
-        30,
+        32,
         0,
     );
     set_font(state.hint, state.small_font);
@@ -556,9 +667,9 @@ fn build_controls(state: &mut ManagerState, instance: *mut c_void) {
         "",
         0,
         FORM_X,
-        OVERRIDE_Y + OVERRIDE_H + 42,
+        OVERRIDE_Y + OVERRIDE_H + 44,
         FORM_W,
-        20,
+        16,
         0,
     );
     set_font(state.error, state.small_font);
@@ -570,8 +681,8 @@ fn build_controls(state: &mut ManagerState, instance: *mut c_void) {
         owner_draw,
         LIST_X,
         FOOTER_Y,
-        92,
-        32,
+        88,
+        34,
         ID_ADD,
     );
     state.delete_button = create_control(
@@ -580,10 +691,10 @@ fn build_controls(state: &mut ManagerState, instance: *mut c_void) {
         "BUTTON",
         "删除",
         owner_draw,
-        LIST_X + 100,
+        LIST_X + 96,
         FOOTER_Y,
-        80,
-        32,
+        76,
+        34,
         ID_DELETE,
     );
     state.dirty_label = create_control(
@@ -592,10 +703,10 @@ fn build_controls(state: &mut ManagerState, instance: *mut c_void) {
         "STATIC",
         "",
         0,
-        LIST_X + 192,
-        FOOTER_Y + 6,
-        160,
-        20,
+        LIST_X + 180,
+        FOOTER_Y + 8,
+        120,
+        18,
         0,
     );
     set_font(state.dirty_label, state.small_font);
@@ -605,10 +716,10 @@ fn build_controls(state: &mut ManagerState, instance: *mut c_void) {
         "BUTTON",
         "关闭",
         owner_draw,
-        CLIENT_W - 212,
+        CLIENT_W - MARGIN - 184,
         FOOTER_Y,
-        88,
-        32,
+        84,
+        34,
         ID_CLOSE,
     );
     state.save_button = create_control(
@@ -617,10 +728,10 @@ fn build_controls(state: &mut ManagerState, instance: *mut c_void) {
         "BUTTON",
         "保存",
         owner_draw,
-        CLIENT_W - 116,
+        CLIENT_W - MARGIN - 92,
         FOOTER_Y,
-        96,
-        32,
+        92,
+        34,
         ID_SAVE,
     );
     set_font(state.save_button, state.label_font);
@@ -742,6 +853,9 @@ fn fill_form(state: &mut ManagerState) {
     set_error(state, None);
     set_dirty(state, false);
     state.suppress_change = false;
+    unsafe {
+        InvalidateRect(state.hwnd, std::ptr::null(), 1);
+    }
 }
 
 fn select_profile(state: &mut ManagerState, index: usize) {
@@ -884,9 +998,20 @@ fn on_add(state: &mut ManagerState) {
 }
 
 fn fill_round(dc: HDC, rect: &RECT, radius: i32, fill: COLORREF, border: COLORREF) {
+    fill_round_w(dc, rect, radius, fill, border, 1);
+}
+
+fn fill_round_w(
+    dc: HDC,
+    rect: &RECT,
+    radius: i32,
+    fill: COLORREF,
+    border: COLORREF,
+    pen_width: i32,
+) {
     unsafe {
         let brush = CreateSolidBrush(fill);
-        let pen = CreatePen(PS_SOLID, 1, border);
+        let pen = CreatePen(PS_SOLID, pen_width.max(1), border);
         let old_brush = SelectObject(dc, brush);
         let old_pen = SelectObject(dc, pen);
         RoundRect(
@@ -952,7 +1077,7 @@ fn draw_button(state: &ManagerState, dis: &DRAWITEMSTRUCT) {
         _ if pressed => (COL_SEL_BG, COL_BTN_BORDER, COL_TEXT, state.font),
         _ => (COL_WHITE, COL_BTN_BORDER, COL_TEXT, state.font),
     };
-    fill_round(dc, &rect, state.scale(8), fill, border);
+    fill_round(dc, &rect, state.scale(RADIUS * 2), fill, border);
     let mut text_rect = rect;
     draw_text(
         dc,
@@ -979,15 +1104,23 @@ fn draw_list_item(state: &ManagerState, dis: &DRAWITEMSTRUCT) {
     let dc = dis.hDC;
     let rect = dis.rcItem;
     let selected = dis.itemState & ODS_SELECTED != 0;
-    fill_rect_color(dc, &rect, if selected { COL_SEL_BG } else { COL_WHITE });
+    fill_rect_color(dc, &rect, COL_WHITE);
     let s = |v: i32| state.scale(v);
     if selected {
-        let bar = RECT {
-            left: rect.left,
-            right: rect.left + s(3),
-            ..rect
+        let item = RECT {
+            left: rect.left + s(4),
+            top: rect.top + s(2),
+            right: rect.right - s(4),
+            bottom: rect.bottom - s(2),
         };
-        fill_rect_color(dc, &bar, COL_ACCENT);
+        fill_round(dc, &item, s(RADIUS * 2), COL_SEL_BG, COL_SEL_BG);
+        let bar = RECT {
+            left: rect.left + s(4),
+            top: rect.top + s(8),
+            right: rect.left + s(7),
+            bottom: rect.bottom - s(8),
+        };
+        fill_round(dc, &bar, s(3), COL_ACCENT, COL_ACCENT);
     }
     let index = dis.itemID as usize;
     let Some(profile) = state.profiles.get(index) else {
@@ -1104,6 +1237,73 @@ fn paint_background(state: &ManagerState, dc: HDC) {
         bottom: footer_top + 1,
     };
     fill_rect_color(dc, &hline, COL_BORDER);
+    // Rounded frames behind the borderless list / edits.
+    draw_frame(
+        state,
+        dc,
+        state.list,
+        LIST_X,
+        LIST_Y,
+        LIST_W,
+        FOOTER_Y - 12 - LIST_Y - 16,
+        false,
+    );
+    for (edit, y, h) in [
+        (state.name_edit, NAME_EDIT_Y, EDIT_H),
+        (state.server_edit, SERVER_EDIT_Y, EDIT_H),
+        (state.override_edit, OVERRIDE_Y, OVERRIDE_H),
+    ] {
+        draw_frame(state, dc, edit, FORM_X, y, FORM_W, h, true);
+    }
+}
+
+/// White rounded frame with hairline border; accent border + soft glow when
+/// the inset edit has focus, muted fill when disabled.
+#[allow(clippy::too_many_arguments)]
+fn draw_frame(
+    state: &ManagerState,
+    dc: HDC,
+    control: HWND,
+    x: i32,
+    y: i32,
+    w: i32,
+    h: i32,
+    focusable: bool,
+) {
+    let s = |v: i32| state.scale(v);
+    let focused = focusable && unsafe { GetFocus() } == control;
+    let enabled = unsafe { IsWindowEnabled(control) } != 0;
+    if focused {
+        let glow = RECT {
+            left: s(x - 2),
+            top: s(y - 2),
+            right: s(x + w + 2),
+            bottom: s(y + h + 2),
+        };
+        fill_round(
+            dc,
+            &glow,
+            s((RADIUS + 2) * 2),
+            COL_FOCUS_GLOW,
+            COL_FOCUS_GLOW,
+        );
+    }
+    let frame = RECT {
+        left: s(x),
+        top: s(y),
+        right: s(x + w),
+        bottom: s(y + h),
+    };
+    let fill = if enabled { COL_WHITE } else { COL_DISABLED_BG };
+    let border = if focused { COL_ACCENT } else { COL_BORDER };
+    fill_round_w(
+        dc,
+        &frame,
+        s(RADIUS * 2),
+        fill,
+        border,
+        if focused { s(1).max(1) } else { 1 },
+    );
 }
 
 fn state_from(hwnd: HWND) -> Option<&'static mut ManagerState> {
@@ -1140,6 +1340,11 @@ unsafe extern "system" fn wnd_proc(
                         set_dirty(state, true);
                     }
                 }
+                ID_NAME | ID_SERVER | ID_INPUT
+                    if notify == EN_SETFOCUS || notify == EN_KILLFOCUS =>
+                {
+                    invalidate_edit_frame(state, id);
+                }
                 ID_ADD if notify == BN_CLICKED => on_add(state),
                 ID_DELETE if notify == BN_CLICKED => on_delete(state),
                 ID_SAVE if notify == BN_CLICKED => on_save(state),
@@ -1168,7 +1373,7 @@ unsafe extern "system" fn wnd_proc(
                 mis.itemHeight = state.scale(if mis.CtlID as usize == ID_LIST {
                     LIST_ITEM_H
                 } else {
-                    32
+                    34
                 }) as u32;
                 return 1;
             }
@@ -1188,7 +1393,10 @@ unsafe extern "system" fn wnd_proc(
                     COL_RED
                 } else if control == state.dirty_label {
                     COL_AMBER
-                } else if control == state.desc || control == state.hint {
+                } else if control == state.desc
+                    || control == state.hint
+                    || control == state.list_label
+                {
                     COL_MUTED
                 } else {
                     COL_TEXT
@@ -1208,11 +1416,17 @@ unsafe extern "system" fn wnd_proc(
         }
         WM_CTLCOLOREDIT | WM_CTLCOLORLISTBOX => {
             if let Some(state) = state_from(hwnd) {
+                let control = lparam as HWND;
+                let enabled = unsafe { IsWindowEnabled(control) } != 0;
                 unsafe {
-                    SetTextColor(wparam as HDC, COL_TEXT);
+                    SetTextColor(wparam as HDC, if enabled { COL_TEXT } else { COL_DISABLED });
                     SetBkMode(wparam as HDC, TRANSPARENT as i32);
                 }
-                return state.white_brush as LRESULT;
+                return if enabled {
+                    state.white_brush
+                } else {
+                    state.disabled_brush
+                } as LRESULT;
             }
             unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
         }
@@ -1238,6 +1452,7 @@ unsafe extern "system" fn wnd_proc(
                     DeleteObject(state.title_font);
                     DeleteObject(state.bg_brush);
                     DeleteObject(state.white_brush);
+                    DeleteObject(state.disabled_brush);
                     SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
                 }
                 drop(state);

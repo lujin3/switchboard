@@ -54,10 +54,10 @@
   <text x="1052" y="88" font-size="15" fill="#6b7280" text-anchor="middle">✕</text>
 
   <!-- profile list -->
-  <rect x="360" y="104" width="200" height="416" fill="#ffffff"/>
-  <line x1="560" y1="104" x2="560" y2="520" stroke="#e5e7eb"/>
+  <rect x="360" y="104" width="232" height="416" fill="#ffffff"/>
+  <line x1="592" y1="104" x2="592" y2="520" stroke="#e5e7eb"/>
   <text x="380" y="136" font-size="12" font-weight="600" fill="#6b7280">代理配置</text>
-  <rect x="372" y="148" width="176" height="56" rx="8" fill="#2563eb" fill-opacity="0.10" stroke="#2563eb" stroke-opacity="0.35"/>
+  <rect x="376" y="148" width="200" height="56" rx="6" fill="#2563eb" fill-opacity="0.10" stroke="#2563eb" stroke-opacity="0.35"/>
   <text x="386" y="172" font-size="14" font-weight="600" fill="#1b1b1f">公司</text>
   <rect x="430" y="158" width="46" height="18" rx="9" fill="#dcfce7"/>
   <text x="453" y="171" font-size="11" font-weight="600" fill="#166534" text-anchor="middle">使用中</text>
@@ -68,33 +68,35 @@
   <text x="386" y="313" font-size="12" fill="#6b7280">192.168.1.20:3128</text>
 
   <!-- form -->
-  <text x="592" y="142" font-size="17" font-weight="650" fill="#1b1b1f">编辑配置</text>
-  <text x="592" y="166" font-size="12.5" fill="#6b7280">保存后写入 config.toml 并刷新托盘菜单；编辑当前组且代理开着时立即生效。</text>
+  <text x="616" y="142" font-size="17" font-weight="650" fill="#1b1b1f">编辑配置</text>
+  <text x="616" y="166" font-size="12.5" fill="#6b7280">保存后写入 config.toml 并刷新托盘菜单；编辑当前组且代理开着时立即生效。</text>
 
-  <text x="592" y="198" font-size="13" font-weight="600" fill="#374151">名称</text>
-  <rect x="592" y="208" width="456" height="38" rx="7" fill="#ffffff" stroke="#d1d5db"/>
-  <text x="606" y="232" font-size="14" fill="#1b1b1f">公司</text>
+  <text x="616" y="198" font-size="13" font-weight="600" fill="#374151">名称</text>
+  <rect x="614" y="206" width="448" height="42" rx="8" fill="#dbeafe"/>
+  <rect x="616" y="208" width="444" height="38" rx="6" fill="#ffffff" stroke="#2563eb"/>
+  <text x="630" y="232" font-size="14" fill="#1b1b1f">公司</text>
 
-  <text x="592" y="276" font-size="13" font-weight="600" fill="#374151">代理地址</text>
-  <rect x="592" y="286" width="456" height="38" rx="7" fill="#ffffff" stroke="#d1d5db"/>
-  <text x="606" y="310" font-size="14" fill="#1b1b1f">10.0.0.1:8080</text>
+  <text x="616" y="276" font-size="13" font-weight="600" fill="#374151">代理地址</text>
+  <rect x="616" y="286" width="444" height="38" rx="6" fill="#ffffff" stroke="#d1d5db"/>
+  <text x="630" y="310" font-size="14" fill="#1b1b1f">10.0.0.1:8080</text>
 
-  <text x="592" y="354" font-size="13" font-weight="600" fill="#374151">不使用代理的地址</text>
+  <text x="616" y="354" font-size="13" font-weight="600" fill="#374151">不使用代理的地址</text>
   <text x="714" y="354" font-size="12" fill="#9ca3af">（可选）</text>
-  <rect x="592" y="364" width="456" height="96" rx="7" fill="#ffffff" stroke="#d1d5db"/>
-  <text x="606" y="390" font-size="14" fill="#1b1b1f">&lt;local&gt;; localhost; 127.0.0.1; *.local;</text>
-  <text x="606" y="416" font-size="14" fill="#1b1b1f">192.168.*; 10.*</text>
-  <text x="592" y="486" font-size="12" fill="#9ca3af">用英文分号 ; 分隔多条，支持 * 通配；&lt;local&gt; 表示本地地址直连。新增时预填常用四条，可删改。</text>
+  <rect x="616" y="364" width="444" height="96" rx="6" fill="#ffffff" stroke="#d1d5db"/>
+  <text x="630" y="390" font-size="14" fill="#1b1b1f">&lt;local&gt;; localhost; 127.0.0.1; *.local;</text>
+  <text x="630" y="416" font-size="14" fill="#1b1b1f">192.168.*; 10.*</text>
+  <text x="616" y="482" font-size="12" fill="#9ca3af">用英文分号 ; 分隔多条，支持 * 通配；&lt;local&gt; 表示本地地址直连。</text>
+  <text x="616" y="500" font-size="12" fill="#9ca3af">新增时预填常用四条，可删改。</text>
 
   <!-- footer -->
   <path d="M360 520 h720 v52 a12 12 0 0 1-12 12 h-696 a12 12 0 0 1-12-12 z" fill="#ffffff"/>
   <line x1="360" y1="520" x2="1080" y2="520" stroke="#e5e7eb"/>
-  <rect x="380" y="534" width="84" height="36" rx="7" fill="#ffffff" stroke="#d1d5db"/>
+  <rect x="380" y="534" width="84" height="36" rx="6" fill="#ffffff" stroke="#d1d5db"/>
   <text x="422" y="557" font-size="14" fill="#1b1b1f" text-anchor="middle">＋ 新增</text>
-  <rect x="476" y="534" width="72" height="36" rx="7" fill="#ffffff" stroke="#fecaca"/>
+  <rect x="476" y="534" width="72" height="36" rx="6" fill="#ffffff" stroke="#fecaca"/>
   <text x="512" y="557" font-size="14" fill="#b91c1c" text-anchor="middle">删除</text>
-  <rect x="892" y="534" width="72" height="36" rx="7" fill="#ffffff" stroke="#d1d5db"/>
+  <rect x="892" y="534" width="72" height="36" rx="6" fill="#ffffff" stroke="#d1d5db"/>
   <text x="928" y="557" font-size="14" fill="#1b1b1f" text-anchor="middle">关闭</text>
-  <rect x="976" y="534" width="84" height="36" rx="7" fill="#2563eb"/>
+  <rect x="976" y="534" width="84" height="36" rx="6" fill="#2563eb"/>
   <text x="1018" y="557" font-size="14" font-weight="600" fill="#ffffff" text-anchor="middle">保存</text>
 </svg>
