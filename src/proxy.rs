@@ -125,6 +125,38 @@ pub fn validate_profile(profile: &ProxyProfile, existing: &[ProxyProfile]) -> Re
     Ok(())
 }
 
+/// Whether the management form differs from its saved baseline. Name and
+/// server compare trimmed; the bypass input compares by parsed result, so
+/// reformatting (spacing, duplicate entries) is not a change. Input that
+/// fails to parse always counts as changed. For a new profile the baseline
+/// is empty name/server plus the pre-filled default bypass list.
+pub fn profile_form_dirty(
+    name: &str,
+    server: &str,
+    override_input: &str,
+    baseline: &ProxyProfile,
+) -> bool {
+    if name.trim() != baseline.name.trim() || server.trim() != baseline.server.trim() {
+        return true;
+    }
+    match parse_override_input(override_input) {
+        Ok(parsed) => parsed != normalize_override(Some(&baseline.override_list)),
+        Err(_) => true,
+    }
+}
+
+/// Which form field a validation error belongs to, for focusing it:
+/// `"name"`, `"server"` or `"override"` (unknown errors map to `"name"`).
+pub fn profile_error_field(error: &str) -> &'static str {
+    if error.contains("代理地址") {
+        "server"
+    } else if error.contains("例外地址") {
+        "override"
+    } else {
+        "name"
+    }
+}
+
 /// Index of the profile matching the current registry server + override,
 /// regardless of whether the proxy is enabled. `None` means 自定义.
 pub fn matching_profile(profiles: &[ProxyProfile], current: &ProxyConfig) -> Option<usize> {
@@ -621,5 +653,82 @@ mod tests {
         assert!(
             validate_profile(&profile("家里", "127.0.0.1:7890", "http://x"), &existing).is_err()
         );
+    }
+
+    #[test]
+    fn profile_form_dirty_compares_content_not_keystrokes() {
+        let baseline = profile("公司", "10.0.0.1:8080", "<local>;localhost");
+        // Identical, and merely reformatted, input is clean.
+        assert!(!profile_form_dirty(
+            "公司",
+            "10.0.0.1:8080",
+            "<local>; localhost",
+            &baseline
+        ));
+        assert!(!profile_form_dirty(
+            " 公司 ",
+            " 10.0.0.1:8080 ",
+            "<local>, localhost; <local>",
+            &baseline
+        ));
+        // Any real change is dirty; so is unparseable bypass input.
+        assert!(profile_form_dirty(
+            "家里",
+            "10.0.0.1:8080",
+            "<local>;localhost",
+            &baseline
+        ));
+        assert!(profile_form_dirty(
+            "公司",
+            "10.0.0.1:7890",
+            "<local>;localhost",
+            &baseline
+        ));
+        assert!(profile_form_dirty(
+            "公司",
+            "10.0.0.1:8080",
+            "<local>",
+            &baseline
+        ));
+        assert!(profile_form_dirty(
+            "公司",
+            "10.0.0.1:8080",
+            "http://x",
+            &baseline
+        ));
+        // New-profile baseline: empty fields plus the pre-filled defaults.
+        let new_baseline = profile(
+            "",
+            "",
+            &parse_override_input(&default_override_input()).unwrap(),
+        );
+        assert!(!profile_form_dirty(
+            "",
+            "",
+            &default_override_input(),
+            &new_baseline
+        ));
+        assert!(profile_form_dirty(
+            "家里",
+            "",
+            &default_override_input(),
+            &new_baseline
+        ));
+    }
+
+    #[test]
+    fn profile_error_field_maps_validation_errors() {
+        assert_eq!(profile_error_field("名称不能为空。"), "name");
+        assert_eq!(
+            profile_error_field("已经有一组叫「公司」的配置了，换个名称。"),
+            "name"
+        );
+        assert_eq!(profile_error_field("代理地址不能为空。"), "server");
+        assert_eq!(profile_error_field("代理地址不能包含空格。"), "server");
+        assert_eq!(
+            profile_error_field("例外地址「http://x」格式不对。"),
+            "override"
+        );
+        assert_eq!(profile_error_field("其他错误"), "name");
     }
 }

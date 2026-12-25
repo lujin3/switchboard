@@ -6,7 +6,7 @@
 
 use crate::proxy::{
     ProxyProfile, default_override_input, format_override_input, parse_override_input,
-    validate_profile,
+    profile_error_field, profile_form_dirty, validate_profile,
 };
 use crate::tray_interaction::Config;
 use std::{
@@ -36,17 +36,17 @@ use windows_sys::Win32::{
         WindowsAndMessaging::{
             BN_CLICKED, BS_OWNERDRAW, CreateWindowExW, DefWindowProcW, DestroyWindow,
             DispatchMessageW, EC_LEFTMARGIN, EC_RIGHTMARGIN, EN_CHANGE, EN_KILLFOCUS, EN_SETFOCUS,
-            GWLP_USERDATA, GetClientRect, GetMessageW, GetSystemMetrics, GetWindowLongPtrW,
-            GetWindowTextLengthW, GetWindowTextW, HMENU, IDC_ARROW, IDYES, IsWindow, LB_ADDSTRING,
-            LB_GETCURSEL, LB_RESETCONTENT, LB_SETCURSEL, LB_SETITEMHEIGHT, LBN_SELCHANGE,
-            LBS_HASSTRINGS, LBS_NOINTEGRALHEIGHT, LBS_NOTIFY, LBS_OWNERDRAWFIXED, LoadCursorW,
-            LoadIconW, MB_ICONWARNING, MB_YESNO, MSG, MessageBoxW, PostQuitMessage, RegisterClassW,
-            SM_CXSCREEN, SM_CYSCREEN, SW_RESTORE, SW_SHOW, SendMessageW, SetForegroundWindow,
-            SetWindowLongPtrW, SetWindowTextW, ShowWindow, TranslateMessage, UnregisterClassW,
-            WM_CLOSE, WM_COMMAND, WM_CTLCOLOREDIT, WM_CTLCOLORLISTBOX, WM_CTLCOLORSTATIC,
-            WM_DESTROY, WM_DRAWITEM, WM_ERASEBKGND, WM_KEYDOWN, WM_MEASUREITEM, WM_SETFONT,
-            WNDCLASSW, WS_CAPTION, WS_CHILD, WS_MINIMIZEBOX, WS_OVERLAPPED, WS_SYSMENU, WS_TABSTOP,
-            WS_VISIBLE, WS_VSCROLL,
+            GWLP_USERDATA, GetClientRect, GetDlgCtrlID, GetMessageW, GetSystemMetrics,
+            GetWindowLongPtrW, GetWindowTextLengthW, GetWindowTextW, HMENU, IDC_ARROW, IDNO, IDYES,
+            IsWindow, LB_ADDSTRING, LB_GETCURSEL, LB_RESETCONTENT, LB_SETCURSEL, LB_SETITEMHEIGHT,
+            LBN_SELCHANGE, LBS_HASSTRINGS, LBS_NOINTEGRALHEIGHT, LBS_NOTIFY, LBS_OWNERDRAWFIXED,
+            LoadCursorW, LoadIconW, MB_ICONWARNING, MB_YESNO, MB_YESNOCANCEL, MSG, MessageBoxW,
+            PostQuitMessage, RegisterClassW, SM_CXSCREEN, SM_CYSCREEN, SW_RESTORE, SW_SHOW,
+            SendMessageW, SetForegroundWindow, SetWindowLongPtrW, SetWindowTextW, ShowWindow,
+            TranslateMessage, UnregisterClassW, WM_CLOSE, WM_COMMAND, WM_CTLCOLOREDIT,
+            WM_CTLCOLORLISTBOX, WM_CTLCOLORSTATIC, WM_DESTROY, WM_DRAWITEM, WM_ERASEBKGND,
+            WM_KEYDOWN, WM_MEASUREITEM, WM_SETFONT, WNDCLASSW, WS_CAPTION, WS_CHILD,
+            WS_MINIMIZEBOX, WS_OVERLAPPED, WS_SYSMENU, WS_TABSTOP, WS_VISIBLE, WS_VSCROLL,
         },
     },
 };
@@ -186,6 +186,9 @@ struct ManagerState {
     profiles: Vec<ProxyProfile>,
     selected: Option<usize>,
     is_new: bool,
+    /// Profile selected before entering the new-profile form, so 取消 can
+    /// return to it (`None` = was the empty state).
+    previous_selected: Option<usize>,
     /// After editing the active profile, the registry still holds the old
     /// values until the tray thread applies the new ones; show 使用中 on the
     /// edited profile in the meantime.
@@ -306,6 +309,7 @@ fn create_window(
             profiles,
             selected: None,
             is_new: false,
+            previous_selected: None,
             optimistic_active: None,
             dirty: false,
             suppress_change: false,
@@ -340,6 +344,7 @@ fn create_window(
         for edit in [
             state_ptr.as_ref().unwrap().name_edit,
             state_ptr.as_ref().unwrap().server_edit,
+            state_ptr.as_ref().unwrap().override_edit,
         ] {
             SetWindowSubclass(edit, Some(edit_subclass), 2, hwnd as usize);
         }
@@ -764,6 +769,41 @@ fn set_error(state: &ManagerState, message: Option<&str>) {
 fn set_dirty(state: &mut ManagerState, dirty: bool) {
     state.dirty = dirty;
     set_text(state.dirty_label, if dirty { "● 未保存的修改" } else { "" });
+    // 保存 is only usable with unsaved changes.
+    unsafe {
+        EnableWindow(state.save_button, i32::from(state.form_enabled() && dirty));
+    }
+}
+
+/// Saved values the form is compared against: the selected profile, or for
+/// a new profile empty fields plus the pre-filled default bypass list.
+fn form_baseline(state: &ManagerState) -> Option<ProxyProfile> {
+    if state.is_new {
+        Some(ProxyProfile {
+            name: String::new(),
+            server: String::new(),
+            override_list: parse_override_input(&default_override_input()).unwrap_or_default(),
+        })
+    } else {
+        state
+            .selected
+            .and_then(|index| state.profiles.get(index).cloned())
+    }
+}
+
+/// Recompute dirty by content comparison, so editing back to the original
+/// values restores the clean state (and disables 保存 again).
+fn update_dirty(state: &mut ManagerState) {
+    let dirty = match form_baseline(state) {
+        Some(baseline) => profile_form_dirty(
+            &get_text(state.name_edit),
+            &get_text(state.server_edit),
+            &get_text(state.override_edit),
+            &baseline,
+        ),
+        None => false,
+    };
+    set_dirty(state, dirty);
 }
 
 fn refresh_list(state: &mut ManagerState) {
@@ -774,6 +814,7 @@ fn refresh_list(state: &mut ManagerState) {
         let text = wide("（还没有代理配置）");
         unsafe {
             SendMessageW(state.list, LB_ADDSTRING, 0, text.as_ptr() as LPARAM);
+            SendMessageW(state.list, LB_SETCURSEL, usize::MAX, 0);
         }
         return;
     }
@@ -791,10 +832,13 @@ fn refresh_list(state: &mut ManagerState) {
             SendMessageW(state.list, LB_ADDSTRING, 0, text.as_ptr() as LPARAM);
         }
     }
-    if let Some(selected) = state.selected.filter(|_| !state.is_new) {
-        unsafe {
-            SendMessageW(state.list, LB_SETCURSEL, selected as WPARAM, 0);
-        }
+    let cursel = state
+        .selected
+        .filter(|_| !state.is_new)
+        .map(|index| index as WPARAM)
+        .unwrap_or(usize::MAX);
+    unsafe {
+        SendMessageW(state.list, LB_SETCURSEL, cursel, 0);
     }
     unsafe {
         InvalidateRect(state.list, std::ptr::null(), 1);
@@ -814,8 +858,10 @@ fn fill_form(state: &mut ManagerState) {
         state.title,
         if state.is_new {
             "新增配置"
-        } else {
+        } else if state.selected.is_some() {
             "编辑配置"
+        } else {
+            "暂无配置"
         },
     );
     set_text(
@@ -838,18 +884,21 @@ fn fill_form(state: &mut ManagerState) {
     );
     let enabled = state.form_enabled();
     unsafe {
-        for hwnd in [
-            state.name_edit,
-            state.server_edit,
-            state.override_edit,
-            state.save_button,
-        ] {
+        for hwnd in [state.name_edit, state.server_edit, state.override_edit] {
             EnableWindow(hwnd, i32::from(enabled));
         }
+    }
+    // One button slot: 删除 while editing, 取消 while adding.
+    set_text(
+        state.delete_button,
+        if state.is_new { "取消" } else { "删除" },
+    );
+    unsafe {
         EnableWindow(
             state.delete_button,
-            i32::from(!state.is_new && state.selected.is_some()),
+            i32::from(state.is_new || state.selected.is_some()),
         );
+        InvalidateRect(state.delete_button, std::ptr::null(), 1);
     }
     set_error(state, None);
     set_dirty(state, false);
@@ -863,6 +912,7 @@ fn select_profile(state: &mut ManagerState, index: usize) {
     state.optimistic_active = None;
     state.selected = Some(index);
     state.is_new = false;
+    state.previous_selected = None;
     refresh_list(state);
     fill_form(state);
 }
@@ -883,15 +933,18 @@ fn persist(state: &ManagerState) -> Result<(), String> {
     Ok(())
 }
 
-fn on_save(state: &mut ManagerState) {
-    if !state.form_enabled() {
-        return;
+/// Save the form. Returns false (staying on the form, error shown, focus on
+/// the offending field) when validation or persisting fails.
+fn on_save(state: &mut ManagerState) -> bool {
+    if !state.form_enabled() || !state.dirty {
+        return true;
     }
     let override_list = match parse_override_input(&get_text(state.override_edit)) {
         Ok(list) => list,
         Err(error) => {
             set_error(state, Some(&error));
-            return;
+            focus_error_field(state, &error);
+            return false;
         }
     };
     let candidate = ProxyProfile {
@@ -908,7 +961,8 @@ fn on_save(state: &mut ManagerState) {
         .collect();
     if let Err(error) = validate_profile(&candidate, &others) {
         set_error(state, Some(&error));
-        return;
+        focus_error_field(state, &error);
+        return false;
     }
     let was_active = !state.is_new
         && state.selected.is_some()
@@ -925,14 +979,74 @@ fn on_save(state: &mut ManagerState) {
     if let Err(error) = persist(state) {
         state.profiles = snapshot;
         set_error(state, Some(&error));
-        return;
+        return false;
     }
     state.is_new = false;
     state.selected = Some(index);
+    state.previous_selected = None;
     state.optimistic_active = was_active.then_some(index);
     refresh_list(state);
     fill_form(state);
     (state.on_profiles_changed)(was_active.then_some(candidate));
+    true
+}
+
+fn focus_error_field(state: &ManagerState, error: &str) {
+    let hwnd = match profile_error_field(error) {
+        "server" => state.server_edit,
+        "override" => state.override_edit,
+        _ => state.name_edit,
+    };
+    unsafe {
+        SetFocus(hwnd);
+    }
+}
+
+/// Outcome of the leave confirmation: proceed with the pending action
+/// (noting whether the form was saved first), or stay on the form.
+enum Leave {
+    Proceed { saved: bool },
+    Stay,
+}
+
+/// Any action that would discard unsaved changes asks first: 保存 (only
+/// proceeds if the save succeeds), 不保存 (discard), or 取消 (stay).
+fn confirm_leave(state: &mut ManagerState) -> Leave {
+    if !state.dirty {
+        return Leave::Proceed { saved: false };
+    }
+    let message = wide(
+        "有未保存的修改，保存吗？\n\n是 = 保存后继续\n否 = 不保存，丢弃修改\n取消 = 留在当前表单",
+    );
+    let caption = wide("未保存的修改");
+    let answer = unsafe {
+        MessageBoxW(
+            state.hwnd,
+            message.as_ptr(),
+            caption.as_ptr(),
+            MB_YESNOCANCEL | MB_ICONWARNING,
+        )
+    };
+    match answer {
+        IDYES => {
+            if on_save(state) {
+                Leave::Proceed { saved: true }
+            } else {
+                Leave::Stay
+            }
+        }
+        IDNO => Leave::Proceed { saved: false },
+        _ => Leave::Stay,
+    }
+}
+
+/// 关闭 button, window × and Esc all funnel here.
+fn request_close(state: &mut ManagerState) {
+    if let Leave::Proceed { .. } = confirm_leave(state) {
+        unsafe {
+            DestroyWindow(state.hwnd);
+        }
+    }
 }
 
 fn on_delete(state: &mut ManagerState) {
@@ -943,7 +1057,7 @@ fn on_delete(state: &mut ManagerState) {
         return;
     };
     let was_active = (state.active_profile)(&state.profiles) == Some(index);
-    let message = if was_active {
+    let mut message = if was_active {
         format!(
             "确定删除「{}」吗？它正是当前配置，删除后代理状态保持不变，菜单里会显示为「自定义」。",
             profile.name
@@ -954,6 +1068,9 @@ fn on_delete(state: &mut ManagerState) {
             profile.name, profile.server
         )
     };
+    if state.dirty {
+        message.push_str("\n\n当前表单有未保存的修改，删除后这些修改也会被丢弃。");
+    }
     let message_w = wide(&message);
     let caption_w = wide("删除这组配置？");
     let answer = unsafe {
@@ -975,6 +1092,7 @@ fn on_delete(state: &mut ManagerState) {
         return;
     }
     state.optimistic_active = None;
+    state.previous_selected = None;
     state.selected = if state.profiles.is_empty() {
         None
     } else {
@@ -987,6 +1105,17 @@ fn on_delete(state: &mut ManagerState) {
 }
 
 fn on_add(state: &mut ManagerState) {
+    if state.is_new {
+        // Already adding: just refocus, keep whatever was typed.
+        unsafe {
+            SetFocus(state.name_edit);
+        }
+        return;
+    }
+    if let Leave::Stay = confirm_leave(state) {
+        return;
+    }
+    state.previous_selected = state.selected;
     state.optimistic_active = None;
     state.is_new = true;
     unsafe {
@@ -995,6 +1124,29 @@ fn on_add(state: &mut ManagerState) {
     fill_form(state);
     unsafe {
         SetFocus(state.name_edit);
+    }
+}
+
+/// 取消 in the new-profile form: back to the profile selected before
+/// entering it, or the empty state if there was none. If the user chose
+/// 保存 in the leave confirmation, the new profile is already saved and
+/// selected, so stay on it.
+fn on_cancel_new(state: &mut ManagerState) {
+    match confirm_leave(state) {
+        Leave::Stay => {}
+        Leave::Proceed { saved: true } => {
+            state.previous_selected = None;
+        }
+        Leave::Proceed { saved: false } => {
+            state.is_new = false;
+            state.optimistic_active = None;
+            state.selected = state
+                .previous_selected
+                .filter(|index| *index < state.profiles.len());
+            state.previous_selected = None;
+            refresh_list(state);
+            fill_form(state);
+        }
     }
 }
 
@@ -1071,6 +1223,9 @@ fn draw_button(state: &ManagerState, dis: &DRAWITEMSTRUCT) {
             state.label_font,
         ),
         ID_SAVE => (COL_ACCENT, COL_ACCENT, COL_WHITE, state.label_font),
+        ID_DELETE if state.is_new && disabled => (COL_WHITE, COL_BORDER, COL_DISABLED, state.font),
+        ID_DELETE if state.is_new && pressed => (COL_SEL_BG, COL_BTN_BORDER, COL_TEXT, state.font),
+        ID_DELETE if state.is_new => (COL_WHITE, COL_BTN_BORDER, COL_TEXT, state.font),
         ID_DELETE if disabled => (COL_WHITE, COL_BORDER, COL_DISABLED, state.font),
         ID_DELETE if pressed => (COL_DISABLED_BG, COL_RED_BORDER, COL_RED, state.font),
         ID_DELETE => (COL_WHITE, COL_RED_BORDER, COL_RED, state.font),
@@ -1333,12 +1488,34 @@ unsafe extern "system" fn wnd_proc(
                 ID_LIST if notify == LBN_SELCHANGE => {
                     let index = unsafe { SendMessageW(state.list, LB_GETCURSEL, 0, 0) };
                     if index >= 0 && (index as usize) < state.profiles.len() {
-                        select_profile(state, index as usize);
+                        let target = index as usize;
+                        if state.is_new || state.selected != Some(target) {
+                            // Restore the old selection before asking, so a
+                            // cancelled switch shows no visual jump. Saving
+                            // first may refresh the list, but existing
+                            // indices stay put, so target remains valid.
+                            let restore = if state.is_new {
+                                usize::MAX
+                            } else {
+                                state.selected.map(|i| i as WPARAM).unwrap_or(usize::MAX)
+                            };
+                            unsafe {
+                                SendMessageW(state.list, LB_SETCURSEL, restore, 0);
+                            }
+                            if let Leave::Proceed { .. } = confirm_leave(state) {
+                                select_profile(state, target);
+                            }
+                        }
+                    } else {
+                        // Placeholder row in the empty state: not selectable.
+                        unsafe {
+                            SendMessageW(state.list, LB_SETCURSEL, usize::MAX, 0);
+                        }
                     }
                 }
                 ID_NAME | ID_SERVER | ID_INPUT if notify == EN_CHANGE => {
                     if !state.suppress_change {
-                        set_dirty(state, true);
+                        update_dirty(state);
                     }
                 }
                 ID_NAME | ID_SERVER | ID_INPUT
@@ -1347,11 +1524,17 @@ unsafe extern "system" fn wnd_proc(
                     invalidate_edit_frame(state, id);
                 }
                 ID_ADD if notify == BN_CLICKED => on_add(state),
-                ID_DELETE if notify == BN_CLICKED => on_delete(state),
-                ID_SAVE if notify == BN_CLICKED => on_save(state),
-                ID_CLOSE if notify == BN_CLICKED => unsafe {
-                    DestroyWindow(hwnd);
-                },
+                ID_DELETE if notify == BN_CLICKED => {
+                    if state.is_new {
+                        on_cancel_new(state);
+                    } else {
+                        on_delete(state);
+                    }
+                }
+                ID_SAVE if notify == BN_CLICKED => {
+                    on_save(state);
+                }
+                ID_CLOSE if notify == BN_CLICKED => request_close(state),
                 _ => {}
             }
             0
@@ -1432,8 +1615,13 @@ unsafe extern "system" fn wnd_proc(
             unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
         }
         WM_CLOSE => {
-            unsafe {
-                DestroyWindow(hwnd);
+            // DestroyWindow does not re-send WM_CLOSE, so confirming here
+            // and then destroying cannot loop.
+            match state_from(hwnd) {
+                Some(state) => request_close(state),
+                None => unsafe {
+                    DestroyWindow(hwnd);
+                },
             }
             0
         }
@@ -1468,8 +1656,9 @@ unsafe extern "system" fn wnd_proc(
     }
 }
 
-/// Name/server edits: Enter saves (the owner-drawn 保存 cannot be a native
-/// default button), Esc closes. The tag input keeps its own Enter handling.
+/// Edits: Enter in name/server saves (the owner-drawn 保存 cannot be a
+/// native default button; on_save itself ignores the clean state), Enter in
+/// the bypass box stays a newline, Esc closes via the leave confirmation.
 unsafe extern "system" fn edit_subclass(
     hwnd: HWND,
     msg: u32,
@@ -1481,15 +1670,15 @@ unsafe extern "system" fn edit_subclass(
     let main = refdata as HWND;
     if msg == WM_KEYDOWN {
         match wparam as u16 {
-            VK_RETURN => {
+            VK_RETURN if unsafe { GetDlgCtrlID(hwnd) } as usize != ID_INPUT => {
                 if let Some(state) = state_from(main) {
                     on_save(state);
                 }
                 return 0;
             }
             VK_ESCAPE => {
-                unsafe {
-                    DestroyWindow(main);
+                if let Some(state) = state_from(main) {
+                    request_close(state);
                 }
                 return 0;
             }
