@@ -1,12 +1,13 @@
 //! Native Win32 management window for proxy profiles (add / edit / delete).
 //!
-//! Runs on its own thread with its own message loop. The bypass-list editor
-//! is tag-style: each entry is a button labelled `entry ✕` (click deletes),
-//! plus an inline edit box (Enter / `;` / `,` adds, Backspace on empty
-//! deletes the last tag, pasted semicolon text splits into tags) and a
-//! quick-add preset row. No GUI framework, only windows-sys.
+//! Runs on its own thread with its own message loop. The bypass list is a
+//! single multiline input box, entries separated by `;`. Owner-drawn list
+//! and buttons for a light, modern look; no GUI framework, only windows-sys.
 
-use crate::proxy::{OVERRIDE_PRESETS, OverrideEditor, ProxyProfile, validate_profile};
+use crate::proxy::{
+    ProxyProfile, default_override_input, format_override_input, parse_override_input,
+    validate_profile,
+};
 use crate::tray_interaction::Config;
 use std::{
     ffi::c_void,
@@ -14,30 +15,34 @@ use std::{
     thread,
 };
 use windows_sys::Win32::{
-    Foundation::{HWND, LPARAM, LRESULT, RECT, SIZE, WPARAM},
+    Foundation::{COLORREF, HWND, LPARAM, LRESULT, RECT, WPARAM},
     Graphics::Gdi::{
-        COLOR_BTNFACE, CreateFontW, DeleteObject, GetDC, GetSysColorBrush, GetTextExtentPoint32W,
-        HFONT, ReleaseDC, SelectObject, SetBkMode, SetTextColor, TRANSPARENT,
+        CreateFontW, CreatePen, CreateSolidBrush, DT_END_ELLIPSIS, DT_NOPREFIX, DT_SINGLELINE,
+        DT_VCENTER, DeleteObject, DrawFocusRect, DrawTextW, FillRect, HBRUSH, HDC, HFONT,
+        InvalidateRect, PS_SOLID, RoundRect, SelectObject, SetBkMode, SetTextColor, TRANSPARENT,
     },
     System::LibraryLoader::GetModuleHandleW,
     UI::{
-        HiDpi::{AdjustWindowRectExForDpi, GetDpiForSystem},
-        Input::KeyboardAndMouse::{
-            EnableWindow, SetFocus, VK_BACK, VK_OEM_1, VK_OEM_COMMA, VK_RETURN,
+        Controls::{
+            DRAWITEMSTRUCT, EM_SETCUEBANNER, MEASUREITEMSTRUCT, ODS_DISABLED, ODS_FOCUS,
+            ODS_SELECTED,
         },
+        HiDpi::{AdjustWindowRectExForDpi, GetDpiForSystem},
+        Input::KeyboardAndMouse::{EnableWindow, IsWindowEnabled, SetFocus, VK_ESCAPE, VK_RETURN},
         Shell::{DefSubclassProc, SetWindowSubclass},
         WindowsAndMessaging::{
-            BN_CLICKED, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW,
-            EN_CHANGE, GWLP_USERDATA, GetMessageW, GetSystemMetrics, GetWindowLongPtrW,
-            GetWindowTextLengthW, GetWindowTextW, HMENU, IDC_ARROW, IDYES, IsWindow, LB_ADDSTRING,
-            LB_GETCURSEL, LB_RESETCONTENT, LB_SETCURSEL, LBN_SELCHANGE, LBS_NOTIFY, LoadCursorW,
-            LoadIconW, MB_ICONWARNING, MB_YESNO, MSG, MessageBoxW, MoveWindow, PostMessageW,
+            BN_CLICKED, BS_OWNERDRAW, CreateWindowExW, DefWindowProcW, DestroyWindow,
+            DispatchMessageW, EN_CHANGE, GWLP_USERDATA, GetClientRect, GetMessageW,
+            GetSystemMetrics, GetWindowLongPtrW, GetWindowTextLengthW, GetWindowTextW, HMENU,
+            IDC_ARROW, IDYES, IsWindow, LB_ADDSTRING, LB_GETCURSEL, LB_RESETCONTENT, LB_SETCURSEL,
+            LB_SETITEMHEIGHT, LBN_SELCHANGE, LBS_HASSTRINGS, LBS_NOINTEGRALHEIGHT, LBS_NOTIFY,
+            LBS_OWNERDRAWFIXED, LoadCursorW, LoadIconW, MB_ICONWARNING, MB_YESNO, MSG, MessageBoxW,
             PostQuitMessage, RegisterClassW, SM_CXSCREEN, SM_CYSCREEN, SW_RESTORE, SW_SHOW,
             SendMessageW, SetForegroundWindow, SetWindowLongPtrW, SetWindowTextW, ShowWindow,
-            TranslateMessage, UnregisterClassW, WM_APP, WM_CLOSE, WM_COMMAND, WM_CTLCOLORSTATIC,
-            WM_DESTROY, WM_KEYDOWN, WM_PASTE, WM_SETFONT, WNDCLASSW, WS_BORDER, WS_CAPTION,
-            WS_CHILD, WS_MINIMIZEBOX, WS_OVERLAPPED, WS_SYSMENU, WS_TABSTOP, WS_VISIBLE,
-            WS_VSCROLL,
+            TranslateMessage, UnregisterClassW, WM_CLOSE, WM_COMMAND, WM_CTLCOLOREDIT,
+            WM_CTLCOLORLISTBOX, WM_CTLCOLORSTATIC, WM_DESTROY, WM_DRAWITEM, WM_ERASEBKGND,
+            WM_KEYDOWN, WM_MEASUREITEM, WM_SETFONT, WNDCLASSW, WS_BORDER, WS_CAPTION, WS_CHILD,
+            WS_MINIMIZEBOX, WS_OVERLAPPED, WS_SYSMENU, WS_TABSTOP, WS_VISIBLE, WS_VSCROLL,
         },
     },
 };
@@ -50,14 +55,39 @@ const ID_ADD: usize = 1005;
 const ID_DELETE: usize = 1006;
 const ID_CLOSE: usize = 1007;
 const ID_SAVE: usize = 1008;
-const ID_PRESET_BASE: usize = 1100;
-const ID_CHIP_BASE: usize = 1200;
-const WM_NORMALIZE_INPUT: u32 = WM_APP + 1;
 
-const CLIENT_W: i32 = 780;
-const FORM_X: i32 = 246;
-const FORM_W: i32 = CLIENT_W - FORM_X - 16;
-const CHIPS_Y: i32 = 226;
+const CLIENT_W: i32 = 840;
+const LIST_X: i32 = 16;
+const LIST_W: i32 = 228;
+const PANE_W: i32 = 260; // white list pane incl. padding, separator at its edge
+const FORM_X: i32 = 284;
+const FORM_W: i32 = CLIENT_W - FORM_X - 20;
+const OVERRIDE_Y: i32 = 220;
+const OVERRIDE_H: i32 = 84;
+const FOOTER_Y: i32 = 384;
+const CLIENT_H: i32 = FOOTER_Y + 48;
+const LIST_ITEM_H: i32 = 44;
+
+const fn rgb(r: u32, g: u32, b: u32) -> COLORREF {
+    r | (g << 8) | (b << 16)
+}
+const COL_BG: COLORREF = rgb(0xf7, 0xf8, 0xfa);
+const COL_WHITE: COLORREF = rgb(0xff, 0xff, 0xff);
+const COL_BORDER: COLORREF = rgb(0xd9, 0xde, 0xe7);
+const COL_TEXT: COLORREF = rgb(0x1b, 0x1f, 0x27);
+const COL_MUTED: COLORREF = rgb(0x68, 0x70, 0x7d);
+const COL_DISABLED: COLORREF = rgb(0xa6, 0xad, 0xb8);
+const COL_ACCENT: COLORREF = rgb(0x25, 0x63, 0xeb);
+const COL_ACCENT_DARK: COLORREF = rgb(0x1d, 0x4e, 0xd8);
+const COL_ACCENT_DISABLED: COLORREF = rgb(0xb9, 0xc8, 0xe4);
+const COL_SEL_BG: COLORREF = rgb(0xe8, 0xf0, 0xfe);
+const COL_GREEN_BG: COLORREF = rgb(0xdc, 0xfc, 0xe7);
+const COL_GREEN_TEXT: COLORREF = rgb(0x16, 0x65, 0x34);
+const COL_RED: COLORREF = rgb(0xb9, 0x1c, 0x1c);
+const COL_RED_BORDER: COLORREF = rgb(0xf0, 0xc6, 0xc6);
+const COL_BTN_BORDER: COLORREF = rgb(0xcb, 0xd2, 0xdc);
+const COL_DISABLED_BG: COLORREF = rgb(0xf3, 0xf4, 0xf6);
+const COL_AMBER: COLORREF = rgb(0xb4, 0x53, 0x09);
 
 type ActiveProfileFn = Box<dyn Fn(&[ProxyProfile]) -> Option<usize> + Send>;
 type ProfilesChangedFn = Box<dyn Fn(Option<ProxyProfile>) + Send>;
@@ -147,28 +177,31 @@ struct ManagerState {
     /// values until the tray thread applies the new ones; show 使用中 on the
     /// edited profile in the meantime.
     optimistic_active: Option<usize>,
-    editor: OverrideEditor,
     dirty: bool,
     suppress_change: bool,
     dpi: u32,
     font: HFONT,
+    small_font: HFONT,
+    label_font: HFONT,
     title_font: HFONT,
+    bg_brush: HBRUSH,
+    white_brush: HBRUSH,
+    footer_y: i32,
     hwnd: HWND,
     list: HWND,
     title: HWND,
+    desc: HWND,
+    list_label: HWND,
     name_edit: HWND,
     server_edit: HWND,
-    input: HWND,
+    override_edit: HWND,
     error: HWND,
     dirty_label: HWND,
     hint: HWND,
-    quick_label: HWND,
     add_button: HWND,
     delete_button: HWND,
     close_button: HWND,
     save_button: HWND,
-    preset_buttons: Vec<HWND>,
-    chip_buttons: Vec<HWND>,
 }
 
 impl ManagerState {
@@ -202,7 +235,7 @@ fn create_window(
             #[allow(clippy::manual_dangling_ptr)] // MAKEINTRESOURCE(1)
             hIcon: LoadIconW(instance, 1usize as *const u16),
             hCursor: LoadCursorW(std::ptr::null_mut(), IDC_ARROW),
-            hbrBackground: GetSysColorBrush(COLOR_BTNFACE),
+            hbrBackground: CreateSolidBrush(COL_BG),
             lpszMenuName: std::ptr::null(),
             lpszClassName: class_name(),
         };
@@ -215,7 +248,7 @@ fn create_window(
             left: 0,
             top: 0,
             right: CLIENT_W * dpi as i32 / 96,
-            bottom: 540 * dpi as i32 / 96,
+            bottom: CLIENT_H * dpi as i32 / 96,
         };
         AdjustWindowRectExForDpi(&mut rect, style, 0, 0, dpi);
         let width = rect.right - rect.left;
@@ -248,8 +281,10 @@ fn create_window(
             .lock()
             .map(|config| config.proxy.profiles.clone())
             .unwrap_or_default();
-        let font = make_font(dpi, 400);
-        let title_font = make_font(dpi, 600);
+        let font = make_font(dpi, 12, 400);
+        let small_font = make_font(dpi, 11, 400);
+        let label_font = make_font(dpi, 12, 600);
+        let title_font = make_font(dpi, 15, 600);
         let mut state = Box::new(ManagerState {
             config,
             active_profile,
@@ -258,39 +293,41 @@ fn create_window(
             selected: None,
             is_new: false,
             optimistic_active: None,
-            editor: OverrideEditor::default(),
             dirty: false,
             suppress_change: false,
             dpi,
             font,
+            small_font,
+            label_font,
             title_font,
+            bg_brush: CreateSolidBrush(COL_BG),
+            white_brush: CreateSolidBrush(COL_WHITE),
+            footer_y: FOOTER_Y,
             hwnd,
             list: std::ptr::null_mut(),
             title: std::ptr::null_mut(),
+            desc: std::ptr::null_mut(),
+            list_label: std::ptr::null_mut(),
             name_edit: std::ptr::null_mut(),
             server_edit: std::ptr::null_mut(),
-            input: std::ptr::null_mut(),
+            override_edit: std::ptr::null_mut(),
             error: std::ptr::null_mut(),
             dirty_label: std::ptr::null_mut(),
             hint: std::ptr::null_mut(),
-            quick_label: std::ptr::null_mut(),
             add_button: std::ptr::null_mut(),
             delete_button: std::ptr::null_mut(),
             close_button: std::ptr::null_mut(),
             save_button: std::ptr::null_mut(),
-            preset_buttons: Vec::new(),
-            chip_buttons: Vec::new(),
         });
         build_controls(&mut state, instance);
         let state_ptr = Box::into_raw(state);
         SetWindowLongPtrW(hwnd, GWLP_USERDATA, state_ptr as isize);
-        SetWindowSubclass(
-            state_ptr.as_ref().unwrap().input,
-            Some(input_subclass),
-            1,
-            hwnd as usize,
-        );
-
+        for edit in [
+            state_ptr.as_ref().unwrap().name_edit,
+            state_ptr.as_ref().unwrap().server_edit,
+        ] {
+            SetWindowSubclass(edit, Some(edit_subclass), 2, hwnd as usize);
+        }
         let state = &mut *state_ptr;
         refresh_list(state);
         let initial = (state.active_profile)(&state.profiles)
@@ -310,11 +347,11 @@ fn create_window(
     }
 }
 
-fn make_font(dpi: u32, weight: i32) -> HFONT {
+fn make_font(dpi: u32, px: i32, weight: i32) -> HFONT {
     let face = wide("Microsoft YaHei UI");
     unsafe {
         CreateFontW(
-            -(13 * dpi as i32 / 96),
+            -(px * dpi as i32 / 96),
             0,
             0,
             0,
@@ -369,21 +406,54 @@ fn create_control(
     }
 }
 
+fn set_font(hwnd: HWND, font: HFONT) {
+    unsafe {
+        SendMessageW(hwnd, WM_SETFONT, font as WPARAM, 1);
+    }
+}
+
 fn build_controls(state: &mut ManagerState, instance: *mut c_void) {
     let edit_style = WS_BORDER | WS_TABSTOP | 0x0080; // ES_AUTOHSCROLL
-    create_control(state, instance, "STATIC", "代理配置", 0, 16, 14, 210, 20, 0);
+    let owner_draw = WS_TABSTOP | BS_OWNERDRAW as u32;
+    state.list_label = create_control(
+        state,
+        instance,
+        "STATIC",
+        "代理配置",
+        0,
+        LIST_X,
+        16,
+        LIST_W,
+        18,
+        0,
+    );
+    set_font(state.list_label, state.label_font);
     state.list = create_control(
         state,
         instance,
         "LISTBOX",
         "",
-        WS_BORDER | WS_TABSTOP | WS_VSCROLL | LBS_NOTIFY as u32,
-        16,
-        38,
-        210,
-        400,
+        WS_BORDER
+            | WS_TABSTOP
+            | WS_VSCROLL
+            | LBS_NOTIFY as u32
+            | LBS_OWNERDRAWFIXED as u32
+            | LBS_HASSTRINGS as u32
+            | LBS_NOINTEGRALHEIGHT as u32,
+        LIST_X,
+        40,
+        LIST_W,
+        FOOTER_Y - 52,
         ID_LIST,
     );
+    unsafe {
+        SendMessageW(
+            state.list,
+            LB_SETITEMHEIGHT,
+            0,
+            state.scale(LIST_ITEM_H) as LPARAM,
+        );
+    }
     state.title = create_control(
         state,
         instance,
@@ -393,133 +463,152 @@ fn build_controls(state: &mut ManagerState, instance: *mut c_void) {
         FORM_X,
         14,
         200,
-        24,
+        22,
         0,
     );
-    unsafe {
-        SendMessageW(state.title, WM_SETFONT, state.title_font as WPARAM, 1);
-    }
-    create_control(
+    set_font(state.title, state.title_font);
+    state.desc = create_control(
         state,
         instance,
         "STATIC",
         "保存后写入 config.toml 并刷新托盘菜单。编辑当前正在用的配置且代理开着时，保存后立即按新地址生效。",
         0,
         FORM_X,
-        40,
+        42,
         FORM_W,
-        34,
+        30,
         0,
     );
-    create_control(state, instance, "STATIC", "名称", 0, FORM_X, 82, 200, 18, 0);
+    set_font(state.desc, state.small_font);
+    let name_label = create_control(state, instance, "STATIC", "名称", 0, FORM_X, 84, 200, 18, 0);
+    set_font(name_label, state.label_font);
     state.name_edit = create_control(
-        state, instance, "EDIT", "", edit_style, FORM_X, 102, FORM_W, 28, ID_NAME,
+        state, instance, "EDIT", "", edit_style, FORM_X, 104, FORM_W, 28, ID_NAME,
     );
-    create_control(
+    let server_label = create_control(
         state,
         instance,
         "STATIC",
         "代理地址",
         0,
         FORM_X,
-        140,
+        142,
         200,
         18,
         0,
     );
+    set_font(server_label, state.label_font);
     state.server_edit = create_control(
-        state, instance, "EDIT", "", edit_style, FORM_X, 160, FORM_W, 28, ID_SERVER,
+        state, instance, "EDIT", "", edit_style, FORM_X, 162, FORM_W, 28, ID_SERVER,
     );
-    create_control(
+    let override_label = create_control(
         state,
         instance,
         "STATIC",
         "不使用代理的地址（可选）",
         0,
         FORM_X,
-        198,
+        200,
         300,
         18,
         0,
     );
-    state.input = create_control(
+    set_font(override_label, state.label_font);
+    // ES_MULTILINE | ES_AUTOVSCROLL | ES_WANTRETURN: wrap, scroll, Enter = newline.
+    state.override_edit = create_control(
         state,
         instance,
         "EDIT",
         "",
-        edit_style,
+        WS_BORDER | WS_TABSTOP | WS_VSCROLL | 0x0004 | 0x0040 | 0x1000,
         FORM_X,
-        CHIPS_Y + 40,
+        OVERRIDE_Y,
         FORM_W,
-        28,
+        OVERRIDE_H,
         ID_INPUT,
     );
-    state.quick_label = create_control(
-        state,
-        instance,
-        "STATIC",
-        "常用：",
-        0,
-        FORM_X,
-        CHIPS_Y + 80,
-        44,
-        20,
-        0,
-    );
-    for (index, preset) in OVERRIDE_PRESETS.iter().enumerate() {
-        let button = create_control(
-            state,
-            instance,
-            "BUTTON",
-            &format!("＋ {preset}"),
-            WS_TABSTOP,
-            FORM_X + 48,
-            CHIPS_Y + 76,
-            90,
-            26,
-            ID_PRESET_BASE + index,
+    let cue = wide("例如 <local>; localhost; *.local");
+    unsafe {
+        SendMessageW(
+            state.override_edit,
+            EM_SETCUEBANNER,
+            1,
+            cue.as_ptr() as LPARAM,
         );
-        state.preset_buttons.push(button);
     }
     state.hint = create_control(
         state,
         instance,
         "STATIC",
-        "新增时预填常用四条，可删改。点标签删除一条；支持 * 通配，<local> 表示本地地址直连。",
+        "用英文分号 ; 分隔多条，支持 * 通配；<local> 表示本地地址直连。新增时预填常用四条，可删改。",
         0,
         FORM_X,
-        CHIPS_Y + 112,
+        OVERRIDE_Y + OVERRIDE_H + 8,
+        FORM_W,
+        30,
+        0,
+    );
+    set_font(state.hint, state.small_font);
+    state.error = create_control(
+        state,
+        instance,
+        "STATIC",
+        "",
+        0,
+        FORM_X,
+        OVERRIDE_Y + OVERRIDE_H + 42,
         FORM_W,
         20,
         0,
     );
-    state.error = create_control(state, instance, "STATIC", "", 0, FORM_X, 472, FORM_W, 22, 0);
+    set_font(state.error, state.small_font);
     state.add_button = create_control(
         state,
         instance,
         "BUTTON",
         "＋ 新增",
-        WS_TABSTOP,
-        16,
+        owner_draw,
+        LIST_X,
         500,
         92,
-        30,
+        32,
         ID_ADD,
     );
     state.delete_button = create_control(
-        state, instance, "BUTTON", "删除", WS_TABSTOP, 116, 500, 80, 30, ID_DELETE,
+        state,
+        instance,
+        "BUTTON",
+        "删除",
+        owner_draw,
+        LIST_X + 100,
+        500,
+        80,
+        32,
+        ID_DELETE,
     );
-    state.dirty_label = create_control(state, instance, "STATIC", "", 0, 208, 506, 160, 20, 0);
+    state.dirty_label = create_control(
+        state,
+        instance,
+        "STATIC",
+        "",
+        0,
+        LIST_X + 192,
+        506,
+        160,
+        20,
+        0,
+    );
+    set_font(state.dirty_label, state.small_font);
     state.close_button = create_control(
         state,
         instance,
         "BUTTON",
         "关闭",
-        WS_TABSTOP,
-        CLIENT_W - 204,
-        500,
+        owner_draw,
+        CLIENT_W - 212,
+        FOOTER_Y,
         88,
-        30,
+        32,
         ID_CLOSE,
     );
     state.save_button = create_control(
@@ -527,13 +616,14 @@ fn build_controls(state: &mut ManagerState, instance: *mut c_void) {
         instance,
         "BUTTON",
         "保存",
-        WS_TABSTOP | 1, // BS_DEFPUSHBUTTON
-        CLIENT_W - 104,
-        500,
-        88,
-        30,
+        owner_draw,
+        CLIENT_W - 116,
+        FOOTER_Y,
+        96,
+        32,
         ID_SAVE,
     );
+    set_font(state.save_button, state.label_font);
 }
 
 fn set_text(hwnd: HWND, text: &str) {
@@ -555,36 +645,6 @@ fn get_text(hwnd: HWND) -> String {
     }
 }
 
-fn measure_text(state: &ManagerState, text: &str) -> i32 {
-    unsafe {
-        let dc = GetDC(state.hwnd);
-        if dc.is_null() {
-            return text.chars().count() as i32 * 8;
-        }
-        let previous = SelectObject(dc, state.font);
-        let text_w: Vec<u16> = text.encode_utf16().collect();
-        let mut size = SIZE { cx: 0, cy: 0 };
-        GetTextExtentPoint32W(dc, text_w.as_ptr(), text_w.len() as i32, &mut size);
-        SelectObject(dc, previous);
-        ReleaseDC(state.hwnd, dc);
-        // Back to logical (96-DPI) pixels.
-        size.cx * 96 / state.dpi.max(1) as i32
-    }
-}
-
-fn move_control(state: &ManagerState, hwnd: HWND, x: i32, y: i32, w: i32, h: i32) {
-    unsafe {
-        MoveWindow(
-            hwnd,
-            state.scale(x),
-            state.scale(y),
-            state.scale(w),
-            state.scale(h),
-            1,
-        );
-    }
-}
-
 fn set_error(state: &ManagerState, message: Option<&str>) {
     set_text(state.error, message.unwrap_or(""));
 }
@@ -592,126 +652,6 @@ fn set_error(state: &ManagerState, message: Option<&str>) {
 fn set_dirty(state: &mut ManagerState, dirty: bool) {
     state.dirty = dirty;
     set_text(state.dirty_label, if dirty { "● 未保存的修改" } else { "" });
-}
-
-/// Rebuild tag buttons and lay out everything below them. The window grows
-/// vertically when tags wrap onto more rows.
-fn render_chips(state: &mut ManagerState) {
-    unsafe {
-        for button in state.chip_buttons.drain(..) {
-            DestroyWindow(button);
-        }
-    }
-    let instance = unsafe { GetModuleHandleW(std::ptr::null()) };
-    let entries: Vec<String> = state.editor.entries().to_vec();
-    let mut x = FORM_X;
-    let mut y = CHIPS_Y;
-    let mut rows = 1;
-    if entries.is_empty() {
-        let label = create_control(
-            state,
-            instance,
-            "STATIC",
-            "暂无例外，所有地址都走代理",
-            0,
-            FORM_X,
-            CHIPS_Y + 4,
-            300,
-            20,
-            0,
-        );
-        state.chip_buttons.push(label);
-    }
-    for (index, entry) in entries.iter().enumerate() {
-        let text = format!("{entry}  ✕");
-        let width = (measure_text(state, &text) + 24).min(FORM_W);
-        if x + width > FORM_X + FORM_W && x > FORM_X {
-            x = FORM_X;
-            y += 34;
-            rows += 1;
-        }
-        let button = create_control(
-            state,
-            instance,
-            "BUTTON",
-            &text,
-            WS_TABSTOP,
-            x,
-            y,
-            width,
-            28,
-            ID_CHIP_BASE + index,
-        );
-        unsafe {
-            EnableWindow(button, i32::from(state.form_enabled()));
-        }
-        state.chip_buttons.push(button);
-        x += width + 6;
-    }
-    layout_below_chips(state, rows);
-    refresh_presets(state);
-}
-
-fn layout_below_chips(state: &mut ManagerState, chip_rows: i32) {
-    let input_y = CHIPS_Y + chip_rows * 34 + 6;
-    move_control(state, state.input, FORM_X, input_y, FORM_W, 28);
-    let quick_y = input_y + 40;
-    move_control(state, state.quick_label, FORM_X, quick_y + 4, 44, 20);
-    let mut x = FORM_X + 48;
-    let mut y = quick_y;
-    let mut quick_rows = 1;
-    for (index, preset) in OVERRIDE_PRESETS.iter().enumerate() {
-        let width = measure_text(state, &format!("＋ {preset}")) + 20;
-        if x + width > FORM_X + FORM_W && x > FORM_X + 48 {
-            x = FORM_X + 48;
-            y += 32;
-            quick_rows += 1;
-        }
-        move_control(state, state.preset_buttons[index], x, y, width, 26);
-        x += width + 6;
-    }
-    let hint_y = quick_y + quick_rows * 32 + 6;
-    move_control(state, state.hint, FORM_X, hint_y, FORM_W, 20);
-    let error_y = hint_y + 26;
-    move_control(state, state.error, FORM_X, error_y, FORM_W, 22);
-    let footer_y = (error_y + 30).max(500);
-    move_control(state, state.add_button, 16, footer_y, 92, 30);
-    move_control(state, state.delete_button, 116, footer_y, 80, 30);
-    move_control(state, state.dirty_label, 208, footer_y + 6, 160, 20);
-    move_control(state, state.close_button, CLIENT_W - 204, footer_y, 88, 30);
-    move_control(state, state.save_button, CLIENT_W - 104, footer_y, 88, 30);
-    move_control(state, state.list, 16, 38, 210, footer_y - 50);
-
-    // Resize the window to fit, keeping its top-left corner.
-    unsafe {
-        let style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX;
-        let mut rect = RECT {
-            left: 0,
-            top: 0,
-            right: state.scale(CLIENT_W),
-            bottom: state.scale(footer_y + 46),
-        };
-        AdjustWindowRectExForDpi(&mut rect, style, 0, 0, state.dpi);
-        let mut current = RECT::default();
-        windows_sys::Win32::UI::WindowsAndMessaging::GetWindowRect(state.hwnd, &mut current);
-        MoveWindow(
-            state.hwnd,
-            current.left,
-            current.top,
-            rect.right - rect.left,
-            rect.bottom - rect.top,
-            1,
-        );
-    }
-}
-
-fn refresh_presets(state: &ManagerState) {
-    for (index, preset) in OVERRIDE_PRESETS.iter().enumerate() {
-        let enabled = state.form_enabled() && !state.editor.contains(preset);
-        unsafe {
-            EnableWindow(state.preset_buttons[index], i32::from(enabled));
-        }
-    }
 }
 
 fn refresh_list(state: &mut ManagerState) {
@@ -744,6 +684,9 @@ fn refresh_list(state: &mut ManagerState) {
             SendMessageW(state.list, LB_SETCURSEL, selected as WPARAM, 0);
         }
     }
+    unsafe {
+        InvalidateRect(state.list, std::ptr::null(), 1);
+    }
 }
 
 fn fill_form(state: &mut ManagerState) {
@@ -771,20 +714,22 @@ fn fill_form(state: &mut ManagerState) {
         state.server_edit,
         profile.as_ref().map(|p| p.server.as_str()).unwrap_or(""),
     );
-    set_text(state.input, "");
-    if state.is_new {
-        state.editor = OverrideEditor::with_defaults();
-    } else if let Some(profile) = &profile {
-        state.editor = OverrideEditor::from_override_list(&profile.override_list);
-    } else {
-        state.editor = OverrideEditor::default();
-    }
+    set_text(
+        state.override_edit,
+        &if state.is_new {
+            default_override_input()
+        } else if let Some(profile) = &profile {
+            format_override_input(&profile.override_list)
+        } else {
+            String::new()
+        },
+    );
     let enabled = state.form_enabled();
     unsafe {
         for hwnd in [
             state.name_edit,
             state.server_edit,
-            state.input,
+            state.override_edit,
             state.save_button,
         ] {
             EnableWindow(hwnd, i32::from(enabled));
@@ -797,7 +742,6 @@ fn fill_form(state: &mut ManagerState) {
     set_error(state, None);
     set_dirty(state, false);
     state.suppress_change = false;
-    render_chips(state);
 }
 
 fn select_profile(state: &mut ManagerState, index: usize) {
@@ -824,31 +768,21 @@ fn persist(state: &ManagerState) -> Result<(), String> {
     Ok(())
 }
 
-fn flush_pending_input(state: &mut ManagerState) -> Result<(), String> {
-    let pending = get_text(state.input);
-    if pending.trim().is_empty() {
-        return Ok(());
-    }
-    state.editor.add_raw(&pending)?;
-    state.suppress_change = true;
-    set_text(state.input, "");
-    state.suppress_change = false;
-    render_chips(state);
-    Ok(())
-}
-
 fn on_save(state: &mut ManagerState) {
     if !state.form_enabled() {
         return;
     }
-    if let Err(error) = flush_pending_input(state) {
-        set_error(state, Some(&error));
-        return;
-    }
+    let override_list = match parse_override_input(&get_text(state.override_edit)) {
+        Ok(list) => list,
+        Err(error) => {
+            set_error(state, Some(&error));
+            return;
+        }
+    };
     let candidate = ProxyProfile {
         name: get_text(state.name_edit).trim().to_string(),
         server: get_text(state.server_edit).trim().to_string(),
-        override_list: state.editor.to_override_list(),
+        override_list,
     };
     let others: Vec<ProxyProfile> = state
         .profiles
@@ -949,6 +883,229 @@ fn on_add(state: &mut ManagerState) {
     }
 }
 
+fn fill_round(dc: HDC, rect: &RECT, radius: i32, fill: COLORREF, border: COLORREF) {
+    unsafe {
+        let brush = CreateSolidBrush(fill);
+        let pen = CreatePen(PS_SOLID, 1, border);
+        let old_brush = SelectObject(dc, brush);
+        let old_pen = SelectObject(dc, pen);
+        RoundRect(
+            dc,
+            rect.left,
+            rect.top,
+            rect.right,
+            rect.bottom,
+            radius,
+            radius,
+        );
+        SelectObject(dc, old_brush);
+        SelectObject(dc, old_pen);
+        DeleteObject(brush);
+        DeleteObject(pen);
+    }
+}
+
+fn fill_rect_color(dc: HDC, rect: &RECT, color: COLORREF) {
+    unsafe {
+        let brush = CreateSolidBrush(color);
+        FillRect(dc, rect, brush);
+        DeleteObject(brush);
+    }
+}
+
+fn draw_text(dc: HDC, font: HFONT, color: COLORREF, text: &str, rect: &mut RECT, format: u32) {
+    let text_w: Vec<u16> = text.encode_utf16().collect();
+    unsafe {
+        let previous = SelectObject(dc, font);
+        SetBkMode(dc, TRANSPARENT as i32);
+        SetTextColor(dc, color);
+        DrawTextW(dc, text_w.as_ptr(), text_w.len() as i32, rect, format);
+        SelectObject(dc, previous);
+    }
+}
+
+fn draw_button(state: &ManagerState, dis: &DRAWITEMSTRUCT) {
+    let id = dis.CtlID as usize;
+    let rect = dis.rcItem;
+    let dc = dis.hDC;
+    let pressed = dis.itemState & ODS_SELECTED != 0;
+    let disabled =
+        dis.itemState & ODS_DISABLED != 0 || unsafe { IsWindowEnabled(dis.hwndItem) } == 0;
+    let (fill, border, text_color, font) = match id {
+        ID_SAVE if disabled => (
+            COL_ACCENT_DISABLED,
+            COL_ACCENT_DISABLED,
+            COL_WHITE,
+            state.label_font,
+        ),
+        ID_SAVE if pressed => (
+            COL_ACCENT_DARK,
+            COL_ACCENT_DARK,
+            COL_WHITE,
+            state.label_font,
+        ),
+        ID_SAVE => (COL_ACCENT, COL_ACCENT, COL_WHITE, state.label_font),
+        ID_DELETE if disabled => (COL_WHITE, COL_BORDER, COL_DISABLED, state.font),
+        ID_DELETE if pressed => (COL_DISABLED_BG, COL_RED_BORDER, COL_RED, state.font),
+        ID_DELETE => (COL_WHITE, COL_RED_BORDER, COL_RED, state.font),
+        _ if disabled => (COL_WHITE, COL_BORDER, COL_DISABLED, state.font),
+        _ if pressed => (COL_SEL_BG, COL_BTN_BORDER, COL_TEXT, state.font),
+        _ => (COL_WHITE, COL_BTN_BORDER, COL_TEXT, state.font),
+    };
+    fill_round(dc, &rect, state.scale(8), fill, border);
+    let mut text_rect = rect;
+    draw_text(
+        dc,
+        font,
+        text_color,
+        &get_text(dis.hwndItem),
+        &mut text_rect,
+        DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX | 0x0001, // DT_CENTER
+    );
+    if dis.itemState & ODS_FOCUS != 0 && !disabled {
+        let focus = RECT {
+            left: rect.left + state.scale(3),
+            top: rect.top + state.scale(3),
+            right: rect.right - state.scale(3),
+            bottom: rect.bottom - state.scale(3),
+        };
+        unsafe {
+            DrawFocusRect(dc, &focus);
+        }
+    }
+}
+
+fn draw_list_item(state: &ManagerState, dis: &DRAWITEMSTRUCT) {
+    let dc = dis.hDC;
+    let rect = dis.rcItem;
+    let selected = dis.itemState & ODS_SELECTED != 0;
+    fill_rect_color(dc, &rect, if selected { COL_SEL_BG } else { COL_WHITE });
+    let s = |v: i32| state.scale(v);
+    if selected {
+        let bar = RECT {
+            left: rect.left,
+            right: rect.left + s(3),
+            ..rect
+        };
+        fill_rect_color(dc, &bar, COL_ACCENT);
+    }
+    let index = dis.itemID as usize;
+    let Some(profile) = state.profiles.get(index) else {
+        let mut text_rect = RECT {
+            left: rect.left + s(12),
+            right: rect.right - s(8),
+            ..rect
+        };
+        draw_text(
+            dc,
+            state.small_font,
+            COL_MUTED,
+            "（还没有代理配置）",
+            &mut text_rect,
+            DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX,
+        );
+        return;
+    };
+    let active = state
+        .optimistic_active
+        .or_else(|| (state.active_profile)(&state.profiles));
+    let badge_w = if active == Some(index) { s(52) } else { 0 };
+    let mut name_rect = RECT {
+        left: rect.left + s(12),
+        top: rect.top + s(5),
+        right: rect.right - s(8) - badge_w,
+        bottom: rect.top + s(24),
+    };
+    draw_text(
+        dc,
+        state.label_font,
+        COL_TEXT,
+        &profile.name,
+        &mut name_rect,
+        DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX | DT_END_ELLIPSIS,
+    );
+    if active == Some(index) {
+        let badge = RECT {
+            left: rect.right - s(56),
+            top: rect.top + s(7),
+            right: rect.right - s(8),
+            bottom: rect.top + s(25),
+        };
+        fill_round(dc, &badge, s(18), COL_GREEN_BG, COL_GREEN_BG);
+        let mut badge_text = badge;
+        draw_text(
+            dc,
+            state.small_font,
+            COL_GREEN_TEXT,
+            "使用中",
+            &mut badge_text,
+            DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX | 0x0001, // DT_CENTER
+        );
+    }
+    let mut server_rect = RECT {
+        left: rect.left + s(12),
+        top: rect.top + s(24),
+        right: rect.right - s(8),
+        bottom: rect.bottom - s(4),
+    };
+    draw_text(
+        dc,
+        state.small_font,
+        COL_MUTED,
+        &profile.server,
+        &mut server_rect,
+        DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX | DT_END_ELLIPSIS,
+    );
+    if dis.itemState & ODS_FOCUS != 0 {
+        let focus = RECT {
+            left: rect.left + s(2),
+            top: rect.top + s(2),
+            right: rect.right - s(2),
+            bottom: rect.bottom - s(2),
+        };
+        unsafe {
+            DrawFocusRect(dc, &focus);
+        }
+    }
+}
+
+fn paint_background(state: &ManagerState, dc: HDC) {
+    let mut client = RECT::default();
+    unsafe {
+        GetClientRect(state.hwnd, &mut client);
+    }
+    fill_rect_color(dc, &client, COL_BG);
+    let footer_top = state.scale(state.footer_y - 12);
+    let pane = RECT {
+        left: 0,
+        top: 0,
+        right: state.scale(PANE_W),
+        bottom: footer_top,
+    };
+    fill_rect_color(dc, &pane, COL_WHITE);
+    let footer = RECT {
+        left: 0,
+        top: footer_top,
+        right: client.right,
+        bottom: client.bottom,
+    };
+    fill_rect_color(dc, &footer, COL_WHITE);
+    let vline = RECT {
+        left: state.scale(PANE_W),
+        top: 0,
+        right: state.scale(PANE_W) + 1,
+        bottom: footer_top,
+    };
+    fill_rect_color(dc, &vline, COL_BORDER);
+    let hline = RECT {
+        left: 0,
+        top: footer_top,
+        right: client.right,
+        bottom: footer_top + 1,
+    };
+    fill_rect_color(dc, &hline, COL_BORDER);
+}
+
 fn state_from(hwnd: HWND) -> Option<&'static mut ManagerState> {
     let ptr = unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) } as *mut ManagerState;
     if ptr.is_null() {
@@ -989,67 +1146,73 @@ unsafe extern "system" fn wnd_proc(
                 ID_CLOSE if notify == BN_CLICKED => unsafe {
                     DestroyWindow(hwnd);
                 },
-                _ if (ID_PRESET_BASE..ID_PRESET_BASE + OVERRIDE_PRESETS.len()).contains(&id)
-                    && notify == BN_CLICKED =>
-                {
-                    let preset = OVERRIDE_PRESETS[id - ID_PRESET_BASE];
-                    match state.editor.add_raw(preset) {
-                        Ok(_) => {
-                            set_error(state, None);
-                            set_dirty(state, true);
-                            render_chips(state);
-                        }
-                        Err(error) => set_error(state, Some(&error)),
-                    }
-                }
-                _ if id >= ID_CHIP_BASE && notify == BN_CLICKED => {
-                    if state.editor.remove(id - ID_CHIP_BASE).is_some() {
-                        set_dirty(state, true);
-                        render_chips(state);
-                    }
-                }
                 _ => {}
             }
             0
         }
-        WM_NORMALIZE_INPUT => {
-            // After a paste into the tag input: split semicolon/comma text
-            // into tags, keep anything else as typed.
+        WM_DRAWITEM => {
             if let Some(state) = state_from(hwnd) {
-                let text = get_text(state.input);
-                if text.contains(';') || text.contains(',') {
-                    match state.editor.add_raw(&text) {
-                        Ok(_) => {
-                            state.suppress_change = true;
-                            set_text(state.input, "");
-                            state.suppress_change = false;
-                            set_error(state, None);
-                            set_dirty(state, true);
-                            render_chips(state);
-                        }
-                        Err(error) => set_error(state, Some(&error)),
-                    }
+                let dis = unsafe { &*(lparam as *const DRAWITEMSTRUCT) };
+                if dis.CtlID as usize == ID_LIST {
+                    draw_list_item(state, dis);
+                } else {
+                    draw_button(state, dis);
                 }
+                return 1;
             }
             0
+        }
+        WM_MEASUREITEM => {
+            if let Some(state) = state_from(hwnd) {
+                let mis = unsafe { &mut *(lparam as *mut MEASUREITEMSTRUCT) };
+                mis.itemHeight = state.scale(if mis.CtlID as usize == ID_LIST {
+                    LIST_ITEM_H
+                } else {
+                    32
+                }) as u32;
+                return 1;
+            }
+            0
+        }
+        WM_ERASEBKGND => {
+            if let Some(state) = state_from(hwnd) {
+                paint_background(state, wparam as HDC);
+                return 1;
+            }
+            unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
         }
         WM_CTLCOLORSTATIC => {
             if let Some(state) = state_from(hwnd) {
                 let control = lparam as HWND;
                 let color = if control == state.error {
-                    Some(0x001c_1cb9u32) // RGB(185, 28, 28)
+                    COL_RED
                 } else if control == state.dirty_label {
-                    Some(0x0009_53b4u32) // RGB(180, 83, 9)
+                    COL_AMBER
+                } else if control == state.desc || control == state.hint {
+                    COL_MUTED
                 } else {
-                    None
+                    COL_TEXT
                 };
-                if let Some(color) = color {
-                    unsafe {
-                        SetTextColor(wparam as *mut c_void, color);
-                        SetBkMode(wparam as *mut c_void, TRANSPARENT as i32);
-                    }
-                    return unsafe { GetSysColorBrush(COLOR_BTNFACE) } as LRESULT;
+                unsafe {
+                    SetTextColor(wparam as HDC, color);
+                    SetBkMode(wparam as HDC, TRANSPARENT as i32);
                 }
+                let on_white = control == state.list_label || control == state.dirty_label;
+                return if on_white {
+                    state.white_brush
+                } else {
+                    state.bg_brush
+                } as LRESULT;
+            }
+            unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
+        }
+        WM_CTLCOLOREDIT | WM_CTLCOLORLISTBOX => {
+            if let Some(state) = state_from(hwnd) {
+                unsafe {
+                    SetTextColor(wparam as HDC, COL_TEXT);
+                    SetBkMode(wparam as HDC, TRANSPARENT as i32);
+                }
+                return state.white_brush as LRESULT;
             }
             unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
         }
@@ -1070,7 +1233,11 @@ unsafe extern "system" fn wnd_proc(
                 let state = unsafe { Box::from_raw(ptr) };
                 unsafe {
                     DeleteObject(state.font);
+                    DeleteObject(state.small_font);
+                    DeleteObject(state.label_font);
                     DeleteObject(state.title_font);
+                    DeleteObject(state.bg_brush);
+                    DeleteObject(state.white_brush);
                     SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
                 }
                 drop(state);
@@ -1085,7 +1252,9 @@ unsafe extern "system" fn wnd_proc(
     }
 }
 
-unsafe extern "system" fn input_subclass(
+/// Name/server edits: Enter saves (the owner-drawn 保存 cannot be a native
+/// default button), Esc closes. The tag input keeps its own Enter handling.
+unsafe extern "system" fn edit_subclass(
     hwnd: HWND,
     msg: u32,
     wparam: WPARAM,
@@ -1094,39 +1263,22 @@ unsafe extern "system" fn input_subclass(
     refdata: usize,
 ) -> LRESULT {
     let main = refdata as HWND;
-    match msg {
-        WM_KEYDOWN => {
-            let key = wparam as u16;
-            if key == VK_RETURN || key == VK_OEM_1 || key == VK_OEM_COMMA {
+    if msg == WM_KEYDOWN {
+        match wparam as u16 {
+            VK_RETURN => {
                 if let Some(state) = state_from(main) {
-                    match flush_pending_input(state) {
-                        Ok(()) => {
-                            set_error(state, None);
-                            set_dirty(state, true);
-                        }
-                        Err(error) => set_error(state, Some(&error)),
-                    }
+                    on_save(state);
                 }
                 return 0;
             }
-            if key == VK_BACK
-                && let Some(state) = state_from(main)
-                && get_text(state.input).is_empty()
-                && state.editor.pop_last().is_some()
-            {
-                set_dirty(state, true);
-                render_chips(state);
+            VK_ESCAPE => {
+                unsafe {
+                    DestroyWindow(main);
+                }
                 return 0;
             }
-            unsafe { DefSubclassProc(hwnd, msg, wparam, lparam) }
+            _ => {}
         }
-        WM_PASTE => {
-            let result = unsafe { DefSubclassProc(hwnd, msg, wparam, lparam) };
-            unsafe {
-                PostMessageW(main, WM_NORMALIZE_INPUT, 0, 0);
-            }
-            result
-        }
-        _ => unsafe { DefSubclassProc(hwnd, msg, wparam, lparam) },
     }
+    unsafe { DefSubclassProc(hwnd, msg, wparam, lparam) }
 }
