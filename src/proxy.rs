@@ -47,81 +47,33 @@ pub struct ProxyProfile {
 /// Bypass entries pre-filled for a newly created profile.
 pub const DEFAULT_OVERRIDE_ENTRIES: [&str; 4] = ["<local>", "localhost", "127.0.0.1", "*.local"];
 
-/// Quick-add presets shown under the tag editor.
-pub const OVERRIDE_PRESETS: [&str; 6] = [
-    "<local>",
-    "localhost",
-    "127.0.0.1",
-    "*.local",
-    "192.168.*",
-    "10.*",
-];
-
-/// Tag-editor state for the bypass list: one entry per tag, stored and
-/// written back as the Windows semicolon string.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct OverrideEditor {
-    entries: Vec<String>,
+/// Parse the bypass-list input box: entries separated by `;` (commas and
+/// newlines are tolerated too), trimmed, de-duplicated in order, each
+/// validated. Returns the stored semicolon string (no spaces), which is
+/// also the `ProxyOverride` registry format.
+pub fn parse_override_input(raw: &str) -> Result<String, String> {
+    let mut entries: Vec<String> = Vec::new();
+    for part in raw.split([';', ',', '\n', '\r']) {
+        let part = part.trim();
+        if part.is_empty() {
+            continue;
+        }
+        validate_override_entry(part)?;
+        if !entries.iter().any(|entry| entry == part) {
+            entries.push(part.to_string());
+        }
+    }
+    Ok(entries.join(";"))
 }
 
-impl OverrideEditor {
-    pub fn from_override_list(value: &str) -> Self {
-        Self {
-            entries: split_override(value),
-        }
-    }
+/// Format a stored semicolon string for the input box (`; ` separated).
+pub fn format_override_input(stored: &str) -> String {
+    split_override(stored).join("; ")
+}
 
-    pub fn with_defaults() -> Self {
-        Self {
-            entries: DEFAULT_OVERRIDE_ENTRIES
-                .iter()
-                .map(|s| s.to_string())
-                .collect(),
-        }
-    }
-
-    pub fn entries(&self) -> &[String] {
-        &self.entries
-    }
-
-    pub fn contains(&self, entry: &str) -> bool {
-        self.entries.iter().any(|e| e == entry)
-    }
-
-    /// Add one or more entries from raw input. Semicolons, commas and
-    /// newlines separate entries, so pasted `a;b;c` text becomes three tags.
-    /// Duplicates are ignored. Returns how many tags were actually added.
-    pub fn add_raw(&mut self, raw: &str) -> Result<usize, String> {
-        let mut added = 0;
-        for part in raw.split([';', ',', '\n', '\r']) {
-            let part = part.trim();
-            if part.is_empty() {
-                continue;
-            }
-            validate_override_entry(part)?;
-            if !self.contains(part) {
-                self.entries.push(part.to_string());
-                added += 1;
-            }
-        }
-        Ok(added)
-    }
-
-    pub fn remove(&mut self, index: usize) -> Option<String> {
-        if index < self.entries.len() {
-            Some(self.entries.remove(index))
-        } else {
-            None
-        }
-    }
-
-    pub fn pop_last(&mut self) -> Option<String> {
-        self.entries.pop()
-    }
-
-    pub fn to_override_list(&self) -> String {
-        self.entries.join(";")
-    }
+/// Input-box text pre-filled for a newly created profile.
+pub fn default_override_input() -> String {
+    DEFAULT_OVERRIDE_ENTRIES.join("; ")
 }
 
 pub fn split_override(value: &str) -> Vec<String> {
@@ -628,39 +580,34 @@ mod tests {
     }
 
     #[test]
-    fn override_editor_add_split_dedupe_remove() {
-        let mut editor = OverrideEditor::with_defaults();
-        assert_eq!(editor.entries(), DEFAULT_OVERRIDE_ENTRIES);
+    fn parse_override_input_splits_trims_dedupes() {
         assert_eq!(
-            editor.to_override_list(),
+            default_override_input(),
+            "<local>; localhost; 127.0.0.1; *.local"
+        );
+        assert_eq!(
+            parse_override_input(&default_override_input()).unwrap(),
             "<local>;localhost;127.0.0.1;*.local"
         );
-
-        // Pasted semicolon text splits into tags; duplicates are ignored.
-        assert_eq!(editor.add_raw("192.168.*;10.*,localhost").unwrap(), 2);
-        assert!(editor.contains("192.168.*"));
-        assert_eq!(editor.add_raw("  *.corp.local \n").unwrap(), 1);
-
-        assert_eq!(editor.remove(0).as_deref(), Some("<local>"));
-        assert_eq!(editor.remove(999), None);
-        assert_eq!(editor.pop_last().as_deref(), Some("*.corp.local"));
-
-        let roundtrip = OverrideEditor::from_override_list(&editor.to_override_list());
-        assert_eq!(roundtrip.entries(), editor.entries());
-        assert!(OverrideEditor::from_override_list("").entries().is_empty());
-        assert!(
-            OverrideEditor::from_override_list(" ; ;")
-                .entries()
-                .is_empty()
+        // Commas/newlines tolerated, empties dropped, duplicates removed.
+        assert_eq!(
+            parse_override_input("192.168.*; 10.*,localhost\n192.168.*;; ").unwrap(),
+            "192.168.*;10.*;localhost"
         );
+        assert_eq!(parse_override_input("").unwrap(), "");
+        assert_eq!(parse_override_input(" ; ; ").unwrap(), "");
+        assert_eq!(
+            format_override_input("<local>;localhost"),
+            "<local>; localhost"
+        );
+        assert_eq!(format_override_input(""), "");
     }
 
     #[test]
-    fn override_editor_rejects_bad_entries_without_adding() {
-        let mut editor = OverrideEditor::default();
-        assert!(editor.add_raw("http://example.com").is_err());
-        assert!(editor.add_raw("exa mple.com").is_err());
-        assert!(editor.entries().is_empty());
+    fn parse_override_input_rejects_bad_entries() {
+        let error = parse_override_input("ok.local; http://example.com").unwrap_err();
+        assert!(error.contains("http://example.com"), "{error}");
+        assert!(parse_override_input("exa mple.com").is_err());
     }
 
     #[test]
